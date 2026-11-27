@@ -116,6 +116,11 @@ CREATE TABLE IF NOT EXISTS evaluations (
     clause_no                 TEXT,      -- 治理：命中的条款号（解析期写入后可用）
     user_score                INTEGER,
     user_score_raw            TEXT,
+    usefulness                INTEGER,   -- 主观维度第 2 项：有用性 UF（1-5，未采到为 NULL）
+    experience                INTEGER,   -- 主观维度第 3 项：体验感 EX（1-5，未采到为 NULL）
+    ssi                       REAL,      -- 主观指数 = 主观已填项均值（全缺为 NULL）
+    osi                       REAL,      -- 客观指数 = mean(FA, KC, RE)
+    csi_mode                  TEXT,      -- with_us / without_us（docs/01 §8.3）
     knowledge_gap             INTEGER,
     hallucination_risk        TEXT,
     annotation_label          TEXT,
@@ -217,6 +222,42 @@ CREATE TABLE IF NOT EXISTS defects (
 );
 CREATE INDEX IF NOT EXISTS idx_defects_doc ON defects(doc_no);
 CREATE INDEX IF NOT EXISTS idx_defects_status ON defects(status);
+
+-- 覆盖探针集（治理 G1：docs/10 §6.1、§7.1；生成见 probe.py）
+CREATE TABLE IF NOT EXISTS probes (
+    probe_id     TEXT PRIMARY KEY,   -- doc_no + clause_no + question 的稳定哈希
+    doc_no       TEXT,               -- 资料编号（台账口径）
+    doc_version  TEXT,               -- 资料版本号
+    clause_no    TEXT,               -- 条款号
+    category     TEXT,               -- safety / version / operation / maintenance / case / term / principle / ledger
+    question     TEXT,               -- 探针问句
+    variant_of   TEXT,               -- 变体问法指向的母题 probe_id（'' 表示母题）
+    mandatory    INTEGER DEFAULT 0,  -- 1 = 必抽（安全 / 版本类）
+    source       TEXT,               -- clause-scan / variant / manual
+    last_status  TEXT,               -- 未跑 / 通过 / 未通过
+    last_csi     REAL,
+    last_run_at  INTEGER,
+    created_at   INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_probes_doc ON probes(doc_no);
+CREATE INDEX IF NOT EXISTS idx_probes_clause ON probes(doc_no, clause_no);
+
+-- 引用资料反馈三问（docs/19 §4 四期工作项①；口径见 feedback.py）
+CREATE TABLE IF NOT EXISTS doc_feedback (
+    feedback_id       TEXT PRIMARY KEY,
+    message_id        TEXT,             -- 被评价的那条回答
+    conversation_id   TEXT,
+    question          TEXT,
+    clause_missing    INTEGER,          -- 一问：条款缺失（1 有 / 0 无 / NULL 未填）
+    version_conflict  INTEGER,          -- 二问：过期或版本冲突
+    safety_compliance INTEGER,          -- 三问：安全密级合规（1 表示用户认为不合规）
+    detail            TEXT,             -- 用户补充说明（原文）
+    source            TEXT,             -- portal / cli
+    user_name         TEXT,
+    created_at        INTEGER,
+    updated_at        INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_docfb_message ON doc_feedback(message_id);
 """
 
 
@@ -289,6 +330,9 @@ class Store:
         receipt_score 沿用为「满意度」），使主观三项能完整落库参与 SSI。
         v4 -> v5：evaluations 增加生成后可核验性列（grounding_rate / grounding_level /
         ungrounded_json），用于「答案是否跑偏」的确定性度量与留证（docs/16 §1）。
+        v5 -> v6：evaluations 增加主观维度三项与维度指数列（usefulness / experience /
+        ssi / osi / csi_mode），对齐 docs/01 V2.2「主观 3 项 + 客观 3 项」口径（ADR-D66）。
+        历史行这三项主观列为 NULL，语义是「未评分」，重算历史时按 8.3 走 without_us。
         """
         additions = {
             "messages": [
@@ -307,11 +351,23 @@ class Store:
                 ("grounding_rate", "REAL"),
                 ("grounding_level", "TEXT"),
                 ("ungrounded_json", "TEXT"),
+                ("usefulness", "INTEGER"),
+                ("experience", "INTEGER"),
+                ("ssi", "REAL"),
+                ("osi", "REAL"),
+                ("csi_mode", "TEXT"),
             ],
             "badcases": [
                 ("safety_compliance", "INTEGER"),
                 ("version_currency", "INTEGER"),
                 ("terminology_norm", "INTEGER"),
+            ],
+            "defects": [
+                ("verify_probe_id", "TEXT"),
+                ("verify_result", "TEXT"),
+                ("verify_csi_before", "REAL"),
+                ("verify_csi_after", "REAL"),
+                ("verify_at", "INTEGER"),
             ],
         }
         for table, columns in additions.items():
@@ -504,6 +560,11 @@ class Store:
             "terminology_norm": item.get("terminology_norm"),
             "user_score": item.get("user_score"),
             "user_score_raw": item.get("user_score_raw"),
+            "usefulness": item.get("usefulness"),
+            "experience": item.get("experience"),
+            "ssi": item.get("ssi"),
+            "osi": item.get("osi"),
+            "csi_mode": item.get("csi_mode"),
             "knowledge_gap": 1 if item.get("knowledge_gap") else 0,
             "hallucination_risk": item.get("hallucination_risk"),
             "annotation_label": item.get("annotation_label"),
@@ -790,10 +851,15 @@ class Store:
         return n
 
     def replace_defects(self, items: Sequence[Dict[str, Any]]) -> int:
-        """整体替换缺陷表。
+        """整体替换缺陷表（**保留已有整改处置与回归证据**）。
 
         同一 (doc_no, clause_no, defect_type) 视为同一条缺陷：保留首条证据并累计出现次数，
         这样记分卡上的「缺陷数」是**去重后的缺陷条目**，而不是问答条数。
+
+        ⚠️ 归因重跑（`cli attribute`）会整表重建缺陷。若把 status / owner / verified_* /
+        verify_* 一并清掉，等于**每次重跑归因就把整改闭环清零**（闭环率永远为 0）。
+        因此这里按 defect_id 继承旧行的处置与回归字段：状态、责任人、期限、验证方式、
+        单缺陷回归证据与关闭时间都不因重算而丢失。
 
         :return: 去重后的缺陷条数
         """
@@ -806,14 +872,35 @@ class Store:
                 merged[did]["occurrences"] = int(merged[did].get("occurrences") or 1) + 1
                 continue
             merged[did] = dict(item)
+
+        keep_cols = (
+            "status", "owner", "due_date", "verified_by", "closed_at",
+            "verify_probe_id", "verify_result", "verify_csi_before", "verify_csi_after", "verify_at",
+        )
+        existing: Dict[str, Dict[str, Any]] = {}
+        try:
+            for row in self.conn.execute(
+                "SELECT defect_id, " + ", ".join(keep_cols) + " FROM defects"
+            ).fetchall():
+                existing[str(row["defect_id"])] = {col: row[col] for col in keep_cols}
+        except sqlite3.Error:
+            existing = {}
+
         with self.tx():
             self.conn.execute("DELETE FROM defects")
             for row in merged.values():
+                carried = existing.get(str(row.get("defect_id"))) or {}
+                status = carried.get("status") or row.get("status") or "open"
+                owner = carried.get("owner") or row.get("owner") or ""
+                due_date = carried.get("due_date") or row.get("due_date") or ""
+                verified_by = carried.get("verified_by") or row.get("verified_by") or ""
+                closed_at = carried.get("closed_at") if carried.get("closed_at") is not None else row.get("closed_at")
                 self.conn.execute(
                     "INSERT INTO defects (defect_id, message_id, doc_no, doc_version, clause_no, defect_type,"
                     " defect_label, dimension, severity, blame, status, evidence_json, question, reasons_json,"
-                    " action, owner, due_date, verified_by, occurrences, opened_at, closed_at)"
-                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    " action, owner, due_date, verified_by, occurrences, opened_at, closed_at,"
+                    " verify_probe_id, verify_result, verify_csi_before, verify_csi_after, verify_at)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (
                         row.get("defect_id"),
                         row.get("message_id"),
@@ -825,17 +912,22 @@ class Store:
                         row.get("dimension"),
                         row.get("severity"),
                         row.get("blame"),
-                        row.get("status") or "open",
+                        status,
                         dumps(row.get("evidence") or {}),
                         row.get("question"),
                         dumps(row.get("reasons") or []),
                         row.get("action"),
-                        row.get("owner") or "",
-                        row.get("due_date") or "",
-                        row.get("verified_by") or "",
+                        owner,
+                        due_date,
+                        verified_by,
                         int(row.get("occurrences") or 1),
                         row.get("opened_at") or now_ts(),
-                        row.get("closed_at"),
+                        closed_at,
+                        carried.get("verify_probe_id") or "",
+                        carried.get("verify_result") or "",
+                        carried.get("verify_csi_before"),
+                        carried.get("verify_csi_after"),
+                        carried.get("verify_at"),
                     ),
                 )
         return len(merged)
@@ -922,6 +1014,235 @@ class Store:
             resources = loads(r["retriever_resources_json"], [])
             result[r["id"]] = join_contexts(resources)
         return result
+
+    # -------------------------------------------------- 覆盖探针集（v6）
+    def replace_probes(self, items: Sequence[Dict[str, Any]]) -> int:
+        """整体替换探针集，**保留已有重跑结果**（last_status / last_csi / last_run_at）。
+
+        探针集由语料重新生成（问题可能微调），但「这条探针上次跑没跑过、跑成什么样」
+        属于运行证据，不能因为重新生成就丢掉——否则每次重出探针集就等于清零回归历史。
+
+        :return: 入册探针条数
+        """
+        existing: Dict[str, Dict[str, Any]] = {}
+        for row in self.conn.execute(
+            "SELECT probe_id, last_status, last_csi, last_run_at FROM probes"
+        ).fetchall():
+            existing[str(row["probe_id"])] = dict(row)
+        n = 0
+        with self.tx():
+            self.conn.execute("DELETE FROM probes")
+            for item in items:
+                pid = str(item.get("probe_id") or "")
+                if not pid:
+                    continue
+                carried = existing.get(pid) or {}
+                self.conn.execute(
+                    "INSERT INTO probes (probe_id, doc_no, doc_version, clause_no, category, question,"
+                    " variant_of, mandatory, source, last_status, last_csi, last_run_at, created_at)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        pid,
+                        item.get("doc_no") or "",
+                        item.get("doc_version") or "",
+                        item.get("clause_no") or "",
+                        item.get("category") or "",
+                        item.get("question") or "",
+                        item.get("variant_of") or "",
+                        1 if item.get("mandatory") else 0,
+                        item.get("source") or "clause-scan",
+                        carried.get("last_status") or "",
+                        carried.get("last_csi"),
+                        carried.get("last_run_at"),
+                        now_ts(),
+                    ),
+                )
+                n += 1
+        return n
+
+    def fetch_probes(self, doc_no: Optional[str] = None, mandatory_only: bool = False) -> List[Dict[str, Any]]:
+        """取探针集（可选按资料过滤 / 只看必抽）。"""
+        sql = "SELECT * FROM probes WHERE 1=1"
+        params: List[Any] = []
+        if doc_no:
+            sql += " AND doc_no = ?"
+            params.append(doc_no)
+        if mandatory_only:
+            sql += " AND mandatory = 1"
+        sql += " ORDER BY doc_no, mandatory DESC, clause_no"
+        return [dict(r) for r in self.conn.execute(sql, params).fetchall()]
+
+    def set_probe_result(self, probe_id: str, status: str, csi: Optional[float]) -> None:
+        """记录一次探针重跑结果。"""
+        with self.tx():
+            self.conn.execute(
+                "UPDATE probes SET last_status=?, last_csi=?, last_run_at=? WHERE probe_id=?",
+                (status, csi, now_ts(), probe_id),
+            )
+
+    # -------------------------------------------------- 引用资料反馈三问（v6）
+    def upsert_doc_feedbacks(self, items: Iterable[Dict[str, Any]]) -> int:
+        """写入三问反馈（按 feedback_id 幂等）。"""
+        n = 0
+        with self.tx():
+            for item in items:
+                fid = str(item.get("feedback_id") or "")
+                if not fid:
+                    continue
+                self.conn.execute(
+                    "INSERT INTO doc_feedback (feedback_id, message_id, conversation_id, question,"
+                    " clause_missing, version_conflict, safety_compliance, detail, source, user_name,"
+                    " created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"
+                    " ON CONFLICT(feedback_id) DO UPDATE SET"
+                    " clause_missing=excluded.clause_missing,"
+                    " version_conflict=excluded.version_conflict,"
+                    " safety_compliance=excluded.safety_compliance,"
+                    " detail=excluded.detail, updated_at=excluded.updated_at",
+                    (
+                        fid,
+                        item.get("message_id") or "",
+                        item.get("conversation_id") or "",
+                        item.get("question") or "",
+                        _tri(item.get("clause_missing")),
+                        _tri(item.get("version_conflict")),
+                        _tri(item.get("safety_compliance")),
+                        item.get("detail") or "",
+                        item.get("source") or "portal",
+                        item.get("user_name") or "",
+                        item.get("created_at") or now_ts(),
+                        now_ts(),
+                    ),
+                )
+                n += 1
+        return n
+
+    def fetch_doc_feedbacks(self, limit: Optional[int] = None) -> List[Dict[str, Any]]:
+        """取三问反馈（按时间倒序）。"""
+        sql = "SELECT * FROM doc_feedback ORDER BY created_at DESC"
+        if limit:
+            sql += f" LIMIT {int(limit)}"
+        return [dict(r) for r in self.conn.execute(sql).fetchall()]
+
+    def fetch_evaluations_map(self) -> Dict[str, Dict[str, Any]]:
+        """构建 message_id -> 评价行 的映射（分歧复核队列用）。"""
+        result: Dict[str, Dict[str, Any]] = {}
+        for row in self.conn.execute("SELECT * FROM evaluations").fetchall():
+            item = dict(row)
+            item["knowledge_gap"] = bool(item.get("knowledge_gap"))
+            result[str(item.get("message_id"))] = item
+        return result
+
+    # -------------------------------------------------- 单缺陷回归（v6）
+    def set_defect_verify(
+        self,
+        defect_id: str,
+        status: str,
+        verified_by: str = "",
+        result: str = "",
+        csi_before: Optional[float] = None,
+        csi_after: Optional[float] = None,
+    ) -> bool:
+        """写回单缺陷回归结论（含证据），通过时同时置 closed。"""
+        closed_at = now_ts() if status == "closed" else None
+        with self.tx():
+            cur = self.conn.execute(
+                "UPDATE defects SET status=?, verified_by=COALESCE(NULLIF(?, ''), verified_by),"
+                " verify_probe_id=COALESCE(NULLIF(?, ''), verify_probe_id), verify_result=?,"
+                " verify_csi_before=?, verify_csi_after=?, verify_at=?,"
+                " closed_at=COALESCE(?, closed_at) WHERE defect_id=?",
+                (status, verified_by, verified_by, result, csi_before, csi_after, now_ts(), closed_at, defect_id),
+            )
+        return cur.rowcount > 0
+
+    # -------------------------------------------------- 口径变更后的历史重算（v6）
+    def recompute_derived(self, only_stale: bool = False) -> Dict[str, Any]:
+        """用库内已落库的原始维度分重算派生指标（不调用大模型，确定性可复算）。
+
+        触发场景：口径变更（docs/01 升版）后，历史记录的 csi / verdict / badcase 必须重算，
+        否则报表里会同时存在两套口径的数字（硬规则 5）。
+
+        :param only_stale: 只重算 csi_mode 为空（旧口径落库）的行
+        :return: {"scanned": n, "updated": n, "changed": n, "samples": [...]}
+        """
+        from metrics import derive  # 局部导入避免循环依赖
+
+        sql = "SELECT * FROM evaluations WHERE 1=1"
+        if only_stale:
+            sql += " AND (csi_mode IS NULL OR csi_mode = '')"
+        rows = [dict(r) for r in self.conn.execute(sql).fetchall()]
+        scanned = updated = changed = 0
+        samples: List[Dict[str, Any]] = []
+        with self.tx():
+            for row in rows:
+                scanned += 1
+                if row.get("factual_accuracy") is None or row.get("knowledge_completeness") is None \
+                        or row.get("relevance") is None:
+                    continue
+                before = (row.get("csi"), row.get("verdict"), bool(row.get("badcase")))
+                derived = derive(
+                    row.get("factual_accuracy"),
+                    row.get("knowledge_completeness"),
+                    row.get("relevance"),
+                    row.get("clarity"),
+                    row.get("knowledge_gap"),
+                    row.get("user_score_raw"),
+                    usefulness=row.get("usefulness") if row.get("usefulness") is not None
+                    else row.get("receipt_usefulness"),
+                    experience=row.get("experience") if row.get("experience") is not None
+                    else row.get("receipt_experience"),
+                    safety_compliance=row.get("safety_compliance"),
+                    version_currency=row.get("version_currency"),
+                    terminology_norm=row.get("terminology_norm"),
+                    error_cause=row.get("error_cause") or "",
+                )
+                after = (derived["csi"], derived["verdict"], bool(derived["badcase"]))
+                self.conn.execute(
+                    "UPDATE evaluations SET user_score=?, usefulness=?, experience=?, ssi=?, osi=?,"
+                    " csi=?, csi_mode=?, verdict=?, badcase=?, updated_at=? WHERE message_id=?",
+                    (
+                        derived["user_score"],
+                        derived["usefulness"],
+                        derived["experience"],
+                        derived["ssi"],
+                        derived["osi"],
+                        derived["csi"],
+                        derived["csi_mode"],
+                        derived["verdict"],
+                        1 if derived["badcase"] else 0,
+                        now_ts(),
+                        row.get("message_id"),
+                    ),
+                )
+                updated += 1
+                if before != after:
+                    changed += 1
+                    if len(samples) < 20:
+                        samples.append(
+                            {
+                                "message_id": row.get("message_id"),
+                                "before_csi": before[0],
+                                "after_csi": after[0],
+                                "before_verdict": before[1],
+                                "after_verdict": after[1],
+                                "before_badcase": before[2],
+                                "after_badcase": after[2],
+                            }
+                        )
+        return {"scanned": scanned, "updated": updated, "changed": changed, "samples": samples}
+
+
+def _tri(value: Any) -> Optional[int]:
+    """三态布尔 → SQLite 存 1 / 0 / NULL（NULL = 用户未填，不得当「否」）。"""
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool):
+        return 1 if value else 0
+    text = str(value).strip().lower()
+    if text in ("1", "true", "yes", "是", "有"):
+        return 1
+    if text in ("0", "false", "no", "否", "无"):
+        return 0
+    return None
 
 
 def join_contexts(resources: Optional[Sequence[Dict[str, Any]]]) -> str:

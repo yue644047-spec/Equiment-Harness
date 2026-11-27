@@ -65,20 +65,36 @@ judge_ok = json.dumps({
     "missing_knowledge": [], "improvement_suggestions": [],
 }, ensure_ascii=False)
 
-# 主观三项（docs/01：满意度 / 有用性 / 体验感）——缺失项传空串，不参与 SSI
+# 主观三项（docs/01 V2.2：满意度 / 有用性 / 体验感）——缺项传空串，不进 SSI 的分子与分母
 r = main(judge_ok, "5", "", "")
-expect("满分 + 主观满分 → CSI", r["csi"], 5.0)
-expect("满分 + 主观满分 → verdict", r["verdict"], "优秀")
-expect("满分 + 主观满分 → badcase", r["badcase"], False)
-# 满分回答 + 无数值主观分（只有客观维度）→ CSI 走 0.70 归一化
+expect("客观满分 + 主观一项满分 → CSI", r["csi"], 5.0)
+expect("客观满分 + 主观一项满分 → verdict", r["verdict"], "优秀")
+expect("客观满分 + 主观一项满分 → badcase", r["badcase"], False)
+# 主观全缺 → CSI = OSI（客观指数），不再走旧的 0.70 归一化路径（docs/01 V2.2 §8.2）
 r_nous = main(judge_ok, "", "", "")
-expect("无主观分 → CSI 仍为 5.0（0.70 归一化）", r_nous["csi"], 5.0)
-expect("无主观分 → SSI 输出 0", r_nous["ssi"], 0.0)
+expect("主观全缺 → CSI = 客观指数 OSI = 5.0", r_nous["csi"], 5.0)
+expect("主观全缺 → SSI 输出 0", r_nous["ssi"], 0.0)
+expect("主观全缺 → csi_mode", r_nous["csi_mode"], "without_us")
+expect("主观一项 → csi_mode", r["csi_mode"], "with_us")
+
+# 主观三项齐全：SSI = 均值，CSI = 0.50×SSI + 0.50×OSI
+r3 = main(judge_ok, "4", "5", "3")
+expect("主观三项齐全 → SSI", r3["ssi"], 4.0)
+expect("主观三项齐全 → OSI", r3["osi"], 5.0)
+expect("主观三项齐全 → CSI", r3["csi"], 4.5)
+# 诊断型指标不参与：CL=1 不改变 CSI（docs/01 §8.11）
+cl_low = json.dumps({"factual_accuracy": 5, "knowledge_completeness": 5, "relevance": 5, "clarity": 1,
+                     "retrieval_quality": 0, "safety_compliance": 0, "version_currency": 0,
+                     "terminology_norm": 5, "knowledge_gap": False, "hallucination_risk": "无",
+                     "annotation_label": "正确", "error_cause": "无", "judge_reason": "ok",
+                     "missing_knowledge": [], "improvement_suggestions": []}, ensure_ascii=False)
+r_cl = main(cl_low, "", "", "")
+expect("诊断型 CL=1 不影响 CSI", r_cl["csi"], 5.0)
 
 # 无 Markdown 围栏、带尾随逗号的脏输出
 dirty = '\n\n\u0060\u0060\u0060json\n{"factual_accuracy": 4, "knowledge_completeness": 4, "relevance": 5, "clarity": 4, "retrieval_quality": 4, "safety_compliance": 0, "version_currency": 0, "terminology_norm": 5, "knowledge_gap": false, "annotation_label": "正确", "error_cause": "无", "judge_reason": "ok", "missing_knowledge": [], "improvement_suggestions": [],}\n\u0060\u0060\u0060\n'
 r = main(dirty, "", "", "")
-expect("脏 JSON + 无用户分 → CSI（0.70 归一化）", r["csi"], round((0.25 * 4 + 0.20 * 4 + 0.15 * 5 + 0.10 * 4) / 0.7, 2))
+expect("脏 JSON + 无主观分 → CSI = 客观指数 mean(4,4,5)", r["csi"], round((4 + 4 + 5) / 3, 2))
 expect("脏 JSON 解析成功标记", json.loads(r["result_json"])["parse_ok"], True)
 
 hal = json.dumps({"factual_accuracy": 2, "knowledge_completeness": 3, "relevance": 4, "clarity": 4,
@@ -89,12 +105,12 @@ r = main(hal, "5", "", "")
 expect("事实性错误 → verdict 强制不合格", r["verdict"], "不合格")
 expect("事实性错误 → badcase", r["badcase"], True)
 
-# 主观满意度只有 1 分：0.30 权重给到 US=1，客观四项满分贡献 3.5 → 0.3 + 3.5 = 3.8
+# 主观只填满意度 = 1：SSI=1，客观满分 OSI=5 → CSI = 0.5×1 + 0.5×5 = 3.0 → 待改进
 # 注意：赞踩（dislike）信号不在本工作流的输入里，其「最多判待改进」的降级由评测服务
 # （metrics.decide_verdict）在落库时施加，故此处只断言 CSI 与阈值判定。
 r = main(judge_ok, "1", "", "")
-expect("主观满意度=1 → CSI", r["csi"], 3.8)
-expect("主观满意度=1 → verdict 良好", r["verdict"], "良好")
+expect("主观满意度=1 → CSI", r["csi"], 3.0)
+expect("主观满意度=1 → verdict 待改进", r["verdict"], "待改进")
 expect("主观满意度=1 → 非 badcase", r["badcase"], False)
 
 gap = json.dumps({"factual_accuracy": 4, "knowledge_completeness": 2, "relevance": 4, "clarity": 4,
@@ -104,7 +120,7 @@ gap = json.dumps({"factual_accuracy": 4, "knowledge_completeness": 2, "relevance
 r = main(gap, "", "", "")
 expect("知识缺失（KC<=2）→ badcase", r["badcase"], True)
 expect("知识缺失 → 标签", r["annotation_label"], "知识缺失")
-expect("知识缺失 → CSI 按权重计算", r["csi"], round((0.25 * 4 + 0.20 * 2 + 0.15 * 4 + 0.10 * 4) / 0.7, 2))
+expect("知识缺失 → CSI = mean(4,2,4)", r["csi"], round((4 + 2 + 4) / 3, 2))
 
 r = main("模型没有按格式输出，这是一段自由文本", "", "", "")
 expect("完全无法解析 → parse_ok", json.loads(r["result_json"])["parse_ok"], False)

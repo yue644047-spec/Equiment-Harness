@@ -4,6 +4,17 @@ r"""网关自检：两个内核通过统一 HTTP 契约可用（真实调用，�
 """
 from __future__ import annotations
 
+# 启动期环境修正：本机 NO_PROXY 里的 IPv6 回环写法会让 httpx 初始化即崩，
+# 必须在任何网络库之前 import。详见 platform/envfix.py。
+import os as _os
+import sys as _sys
+
+for _p in (_os.path.dirname(_os.path.abspath(__file__)),
+           _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))):
+    if _p not in _sys.path:
+        _sys.path.insert(0, _p)
+import envfix  # noqa: E402,F401
+
 import json
 import sys
 from pathlib import Path

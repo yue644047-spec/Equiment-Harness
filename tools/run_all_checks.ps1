@@ -1,8 +1,11 @@
 ﻿<#
   一键自检门禁（防跑偏闸门）
   用法： powershell -ExecutionPolicy Bypass -File tools\run_all_checks.ps1
-  通过标准：下面 7 个套件全部 exit=0；任一失败则本脚本 exit=1。
+  通过标准：下面 9 个套件全部 exit=0；任一失败则本脚本 exit=1。
   说明：全部套件都是只读的（不写库、不改文件），无凭据也能跑（评测服务为 mock 模式）。
+        第 9 套件（离线自检，ADR-D89）跑的是产品服务全链路，但它只写**临时目录**：
+        mock 网关只绑 127.0.0.1 随机端口，`EQUIPMENT_DATA` 指临时目录，跑完即删，
+        不碰 `platform/data`、不碰交付树、不需要先起模型 / 重排 / 图库。
 #>
 $ErrorActionPreference = 'Continue'
 $root = Split-Path -Parent $PSScriptRoot          # 仓库根目录（tools 的上一级）
@@ -26,7 +29,9 @@ $suites = @(
     @{ name = 'test_contract';      args = @('tools\test_contract.py');       hint = 'DSL ↔ 评测服务跨文件契约' },
     @{ name = 'check_corpus';       args = @('tools\check_corpus.py');        hint = '语料编号/版本一致性与作废值隔离' },
     @{ name = 'kb_bridge_selftest'; args = @('kb_bridge\selftest.py');        hint = '检索契约层（协议/片段/引用/过滤）' },
-    @{ name = 'eval_selftest';      args = @('eval_service\tests\selftest.py'); hint = '评测服务全链路（mock）' }
+    @{ name = 'eval_selftest';      args = @('eval_service\tests\selftest.py'); hint = '评测服务全链路（mock）' },
+    @{ name = 'check_prompt';       args = @('tools\check_prompt.py');       hint = '提示词快照与不变量（防改造改坏行为）' },
+    @{ name = 'selftest_offline';   args = @('tools\selftest_offline.py');   hint = '产品服务全链路（mock 网关 + 临时数据目录，ADR-D89）' }
 )
 
 $failed = @()
@@ -45,7 +50,7 @@ foreach ($s in $suites) {
 
 Write-Host ('-' * 78)
 if ($failed.Count -eq 0) {
-    Write-Host '门禁通过：7 个套件全部 exit=0。' -ForegroundColor Green
+    Write-Host '门禁通过：9 个套件全部 exit=0。' -ForegroundColor Green
     exit 0
 }
 Write-Host ('门禁未通过：' + ($failed -join '、') + '。修完再继续，禁止跳过。') -ForegroundColor Red

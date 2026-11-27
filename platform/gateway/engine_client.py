@@ -24,17 +24,40 @@ from typing import Any, Dict, List, Optional
 HOME = Path(__file__).resolve().parents[1]
 
 
+def _read_env_file(path: Path) -> Dict[str, str]:
+    """读一个 KEY=VALUE 文件（跳过注释与空行）。文件不存在时返回空字典。"""
+    out: Dict[str, str] = {}
+    if not path.exists():
+        return out
+    for raw in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        out[key.strip()] = value.strip()
+    return out
+
+
 def load_env() -> Dict[str, str]:
-    """统一配置：platform/config/equipment.env（进程环境优先）。"""
-    values: Dict[str, str] = {}
+    """统一配置：`equipment.env`（非敏感）+ `secrets.env`（凭据）+ 进程环境。
+
+    覆盖顺序：**equipment.env → secrets.env → 进程环境**（后者赢）。
+
+    凭据单独成文件（ADR-D97）的道理：光在文档里写「不要把密钥提交进仓库」是没有约束力的，
+    `git add .` 一次就破。分成两个文件之后，「可入库的配置」与「不可入库的凭据」有了物理载体，
+    `.gitignore` 只需挡住后者，漏提交也不会把密钥带出去。
+
+    凭据文件路径可用 `EQUIPMENT_SECRETS` 覆盖，默认与主配置同目录的 `secrets.env`。
+    """
     env_file = Path(os.environ.get("EQUIPMENT_ENV", HOME / "config" / "equipment.env"))
-    if env_file.exists():
-        for raw in env_file.read_text(encoding="utf-8", errors="ignore").splitlines():
-            line = raw.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            key, value = line.split("=", 1)
-            values[key.strip()] = value.strip()
+    values = _read_env_file(env_file)
+    secrets_file = Path(os.environ.get("EQUIPMENT_SECRETS", env_file.parent / "secrets.env"))
+    secrets = _read_env_file(secrets_file)
+    values.update(secrets)
+    # 凭据要能被**内核子进程**看到：Worker 是用 `os.environ` 起子进程的，子进程不会再读文件。
+    # 只注入凭据文件里的键，并且 setdefault——运维显式设置的环境变量优先级更高。
+    for key, value in secrets.items():
+        os.environ.setdefault(key, value)
     values.update({k: v for k, v in os.environ.items() if k.startswith(("KNOWLEDGE_", "ORCHESTRATION_", "EQUIPMENT_", "MODEL_", "CODE_EXEC_", "GATEWAY_"))})
     return values
 

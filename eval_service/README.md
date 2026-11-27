@@ -104,6 +104,13 @@ python cli.py badcase [--min-severity P1]
 python cli.py regression --golden golden_set.jsonl [--baseline out/baseline.json] [--save-baseline]
 python cli.py kb-build --source ../samples --dataset-id <id> [--dry-run]   # 装备技术资料语料
 python cli.py demo
+
+# v2.0 四期：评价闭环
+python cli.py probe           [--samples samples/] [--min-probes 8] [--out out/]   # 覆盖探针集（每份资料 ≥8 条、安全/版本必抽）
+python cli.py low-score       [--db <库>] [--csi-below 3.0] [--out out/]           # 低分归因四类清单
+python cli.py verify-defect   [--defect-id all|<id>] [--limit 3] [--mock]          # 单缺陷回归（通过即关闭，计入闭环率）
+python cli.py feedback        [--import-jsonl <门户导出的三问 JSONL>] [--out out/] # 三问落库 + 分歧复核队列
+python cli.py recompute       [--only-stale]                                       # 口径升版后用库内原始分重算历史
 ```
 
 所有子命令都支持公共参数 `--mock`（离线）、`--env-file`、`--db`。
@@ -165,21 +172,23 @@ user_suggestion / reference_answer / meta`（全部字符串，`contexts` 多段
 
 ## 5. 评价契约（不得改名）
 
-### 5.1 六个一级指标
+### 5.1 一级指标（主观 3 项 + 客观 3 项 + 诊断型 3 项）
 
-| 字段 | 含义 | 取值 |
-| --- | --- | --- |
-| `factual_accuracy` | 事实准确性 FA | 1-5 整数 |
-| `knowledge_completeness` | 知识完备性 KC | 1-5 整数 |
-| `relevance` | 相关性 RE | 1-5 整数 |
-| `clarity` | 表达清晰度 CL | 1-5 整数 |
-| `retrieval_quality` | 检索命中质量 RQ | 1-5 整数，**无检索时为 0** |
-| `knowledge_gap` | 问题超出知识库覆盖 / 回答明确表示知识缺失 | 布尔 |
+| 字段 | 含义 | 取值 | 是否进 CSI |
+| --- | --- | --- | --- |
+| `factual_accuracy` | 事实准确性 FA | 1-5 整数 | ✅ 客观 1/3 |
+| `knowledge_completeness` | 知识完备性 KC | 1-5 整数 | ✅ 客观 1/3 |
+| `relevance` | 相关性 RE | 1-5 整数 | ✅ 客观 1/3 |
+| `user_score` | 满意度 US | `like`/`dislike`/1-5/空 | ✅ 主观 1/3 |
+| `usefulness` | 有用性 UF | 1-5 / 空（缺项不补默认值） | ✅ 主观 1/3 |
+| `experience` | 体验感 EX | 1-5 / 空 | ✅ 主观 1/3 |
+| `clarity` | 表达清晰度 CL | 1-5 整数 | ❌ 诊断型（docs/01 §8.11） |
+| `retrieval_quality` | 检索命中质量 RQ | 1-5 整数，**无检索时为 0** | ❌ 诊断型 |
+| `knowledge_gap` | 问题超出知识库覆盖 / 回答明确表示知识缺失 | 布尔 | ❌ 诊断型 |
 
-`user_score` 为原始值：`like` / `dislike` / `1..5` / 空。
+归一化：`like→5`、`dislike→1`、`"1".."5"→`对应整数、空→缺失（**缺失不补 3 分、不记 0 分**）。
 
 > 另有三个**装备域专项维度**（SC / VC / TN），**不进入 CSI 权重**，见 5.2。
-归一化：`like→5`、`dislike→1`、`"1".."5"→`对应整数、空→缺失。
 
 ### 5.2 装备域专项维度（不进入 CSI 权重）
 
@@ -206,10 +215,21 @@ user_suggestion / reference_answer / meta`（全部字符串，`contexts` 多段
 
 ### 5.3 派生指标
 
+口径见 `docs/01` **V2.2**（对齐技术方案 V7.0 表 4「主观、客观各 3 项」，ADR-D66）：
+
 ```text
-有 US ：CSI = 0.30*US + 0.25*FA + 0.20*KC + 0.15*RE + 0.10*CL
-无 US ：CSI = (0.25*FA + 0.20*KC + 0.15*RE + 0.10*CL) / 0.70     # 权重归一化
+主观维度 3 项：US 满意度 / UF 有用性 / EX 体验感（缺项不进分子分母，不补默认值）
+客观维度 3 项：FA 事实准确性 / KC 知识完备性 / RE 相关性（三项必须齐全）
+
+SSI  = mean(已填的主观项)                # 全缺为 null
+OSI  = mean(FA, KC, RE)                  # 客观缺任一项 → CSI 不可计算
+有主观分：CSI = 0.50*SSI + 0.50*OSI      # 两维度各 50%、维度内等权
+主观全缺：CSI = OSI                      # csi_mode = without_us
 ```
+
+> **诊断型指标（不进 CSI）**：CL 表达清晰度 / RQ 检索命中质量 / SV 建议价值度——照常采集展示，用于解释分数波动。
+> **旧口径（V2.0，仅供读旧报告）**：`0.30US+0.25FA+0.20KC+0.15RE+0.10CL` 与无 US 的 `/0.70` 归一化，已作废；
+> 口径升版后用 `python cli.py recompute` 重算历史（用库内原始分，不调大模型）。
 
 * **verdict**：CSI>=4.2 优秀；>=3.5 良好；>=2.8 待改进；<2.8 不合格
 * **红线 1**：FA<=2 直接判「不合格」
@@ -416,7 +436,7 @@ D:\ProgramData\anaconda3\python.exe eval_service\tests\selftest.py
 | `tools/validate_dsl.py` | **3 个 DSL 全 PASS，0 错误** |
 | `tools/test_code_nodes.py` | **50 项断言，0 失败** |
 | `tools/test_contract.py` | **72 项断言，0 失败** |
-| `eval_service/tests/selftest.py` | **107 项断言，0 失败** |
+| `eval_service/tests/selftest.py` | **166 项断言，0 失败**（含四期：探针集 / 低分归因 / 单缺陷回归与闭环率 / 三问分歧队列） |
 
 四套测试必须**全部保持通过**：任何一次改动（改 DSL、改指标规则、改报表、改文档）之后都要重跑一遍。
 其中 `test_contract.py` 负责文档与代码的一致性（字段名、命令、目录），`selftest.py` 覆盖 CSI 公式、

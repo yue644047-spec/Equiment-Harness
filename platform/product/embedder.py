@@ -9,7 +9,10 @@
 
 from __future__ import annotations
 
+import hashlib
+
 import json
+import threading
 import time
 from typing import Any, Dict, List, Optional
 
@@ -31,6 +34,34 @@ class ModelGateway:
         self.env = env
         self.store = store
         self._client = httpx.Client(timeout=httpx.Timeout(300.0, connect=10.0))
+        # 参数中心（ADR-D80）的运行期默认值：与改造前逐字一致（温度 0.2 / 超时 300 s / 并发不设限≈32）
+        self.temperature = 0.2
+        self.max_tokens = 0  # 0 = 跟随模型接入配置里的 max_tokens（没配则 2048）
+        self.timeout_s = 300.0
+        self._semaphore = threading.BoundedSemaphore(32)
+        self._semaphore_size = 32
+        self._semaphore_lock = threading.Lock()
+
+    def configure_limits(self, *, temperature: Any = None, max_tokens: Any = None,
+                         timeout_s: Any = None, concurrency: Any = None) -> None:
+        """参数中心改完调用这里；只影响**之后**的请求，不重建 HTTP 客户端。"""
+        if temperature is not None:
+            self.temperature = max(0.0, min(float(temperature), 1.0))
+        if max_tokens is not None:
+            self.max_tokens = max(0, int(max_tokens))
+        if timeout_s is not None:
+            self.timeout_s = max(1.0, float(timeout_s))
+        if concurrency is not None:
+            size = max(1, min(int(concurrency), 64))
+            with self._semaphore_lock:
+                if size != self._semaphore_size:
+                    # 换一个新信号量：正在跑的调用继续用它手里的旧信号量，不会被突然放大/卡死
+                    self._semaphore = threading.BoundedSemaphore(size)
+                    self._semaphore_size = size
+
+    def _slot(self) -> threading.BoundedSemaphore:
+        with self._semaphore_lock:
+            return self._semaphore
 
     # ------------------------------------------------------------ 配置解析
     def resolve(self, role: str) -> Dict[str, Any]:
@@ -69,12 +100,18 @@ class ModelGateway:
         return config
 
     def public_config(self) -> Dict[str, Any]:
-        """对外暴露的模型配置（key 打码）。"""
+        """对外暴露的模型配置：密钥**只给指纹，不给任何原文字符**（ADR-D93）。
+
+        原来返回「密钥前 4 位 + **** + 后 4 位」，看着像打码，实际把密钥的前后各 4 位
+        送到了前端（`sk-5ee…` 这类前缀能拼出 8 个字符）。密钥只需要「能确认换没换」，
+        不需要「能认出是哪一把」——sha256 前 8 位足够比对，且不可逆。
+        """
         out: Dict[str, Any] = {}
         for role in ROLES:
             item = self.resolve(role)
             key = item.get("api_key") or ""
-            item["api_key"] = (key[:4] + "****" + key[-4:]) if len(key) > 8 else ("****" if key else "")
+            item["api_key"] = "****" if key else ""
+            item["key_fingerprint"] = hashlib.sha256(key.encode("utf-8")).hexdigest()[:8] if key else ""
             item["configured"] = bool(item.get("base_url") and item.get("name"))
             out[role] = item
         return out
@@ -139,32 +176,37 @@ class ModelGateway:
         return vectors[0] if vectors else []
 
     # ------------------------------------------------------------ 对话
-    def chat(self, messages: List[Dict[str, str]], temperature: float = 0.2,
+    def chat(self, messages: List[Dict[str, str]], temperature: Optional[float] = None,
              max_tokens: Optional[int] = None) -> str:
         config = self.resolve("chat")
         payload: Dict[str, Any] = {
             "model": config.get("name") or "chat",
             "messages": messages,
-            "temperature": temperature,
+            "temperature": self.temperature if temperature is None else float(temperature),
             "stream": False,
         }
-        limit = max_tokens or int(config.get("max_tokens") or 2048)
+        # 参数中心（D80）的值优先；未设置（0）时仍跟随模型接入配置，保持改造前行为
+        limit = max_tokens or self.max_tokens or int(config.get("max_tokens") or 2048)
         payload["max_tokens"] = limit
-        data = self._post("chat", "/chat/completions", payload)
+        with self._slot():
+            data = self._post("chat", "/chat/completions", payload)
         choices = data.get("choices") or []
         if not choices:
             raise ModelError(f"对话返回为空：{json.dumps(data, ensure_ascii=False)[:200]}")
         return str((choices[0].get("message") or {}).get("content") or "")
 
-    def chat_stream(self, messages: List[Dict[str, str]], temperature: float = 0.2,
+    def chat_stream(self, messages: List[Dict[str, str]], temperature: Optional[float] = None,
                     max_tokens: Optional[int] = None):
         """流式对话：逐段 yield 文本增量。"""
         config = self.resolve("chat")
         payload = {"model": config.get("name") or "chat", "messages": messages,
-                   "temperature": temperature, "stream": True,
-                   "max_tokens": max_tokens or int(config.get("max_tokens") or 2048)}
+                   "temperature": self.temperature if temperature is None else float(temperature),
+                   "stream": True,
+                   "max_tokens": max_tokens or self.max_tokens or int(config.get("max_tokens") or 2048)}
         url = self._endpoint("chat", "/chat/completions")
-        with self._client.stream("POST", url, headers=self._headers("chat"), json=payload) as response:
+        with self._slot(), self._client.stream(
+                "POST", url, headers=self._headers("chat"), json=payload,
+                timeout=self.timeout_s) as response:
             if response.status_code >= 400:
                 body = response.read().decode("utf-8", "ignore")[:300]
                 raise ModelError(f"对话失败（HTTP {response.status_code}）：{body}")
@@ -215,7 +257,8 @@ class ModelGateway:
         started = time.perf_counter()
         try:
             if role == "embedding":
-                vector = self.embed_one("连通性测试")
+                # 绕过向量缓存：缓存命中会让已停掉的嵌入服务显示"连通"（本机实测踩过）
+                vector = self.embed(["连通性测试"], use_cache=False)[0]
                 return {"ok": True, "detail": f"嵌入维度 {len(vector)}",
                         "elapsed_ms": int((time.perf_counter() - started) * 1000),
                         "config": self.public_config()["embedding"]}
@@ -243,7 +286,8 @@ class ModelGateway:
     def _post(self, role: str, path: str, payload: Dict[str, Any]) -> Dict[str, Any]:
         url = self._endpoint(role, path)
         try:
-            response = self._client.post(url, headers=self._headers(role), json=payload)
+            response = self._client.post(url, headers=self._headers(role), json=payload,
+                                         timeout=self.timeout_s)
         except httpx.HTTPError as exc:
             raise ModelError(f"{role} 模型不可达（{url}）：{exc}") from exc
         if response.status_code >= 400:

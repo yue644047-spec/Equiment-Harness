@@ -414,7 +414,7 @@ class DifyClient:
         sleep_fn: Callable[[float], None] = time.sleep,
     ):
         """
-        :param base_url: Dify BASE，例如 https://cloud.dify.ai
+        :param base_url: Dify BASE，例如 http://127.0.0.1:5001
         :param api_key: 该角色的 Service API Key
         :param timeout: 单次请求超时（秒）
         :param max_retries: 可重试错误的最大重试次数

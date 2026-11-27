@@ -1,0 +1,32 @@
+[Unit]
+Description=装备数据治理 · 本地重排服务（BGE Reranker v2 m3，OpenAI 兼容 /v1/rerank）
+Documentation=file:/opt/equipment/platform/rerank_server.py
+After=network-online.target
+Wants=network-online.target
+# 与产品服务无强依赖顺序：产品侧 RERANK_MODE=auto 时，重排不可用会自动回落混合排序。
+
+[Service]
+Type=simple
+User=equipment
+Group=equipment
+WorkingDirectory=/opt/equipment
+
+# 与产品服务读同一份配置（参数含义见 equipment.env 的 RERANK_* 段：
+# RERANK_MODEL_PATH / RERANK_DEVICE / RERANK_BATCH / RERANK_API_KEY）
+Environment=EQUIPMENT_ENV=/opt/equipment/platform/config/equipment.env
+Environment=PYTHONIOENCODING=utf-8
+Environment=PYTHONUTF8=1
+Environment=LANG=zh_CN.UTF-8
+
+ExecStart=/opt/equipment/venvs/rerank/bin/python /opt/equipment/platform/rerank_server.py
+
+# 首启要加载 bge-reranker-v2-m3 权重（约 2.17GB），冷启动较慢，日志出现监听行即就绪
+TimeoutStartSec=600
+Restart=on-failure
+RestartSec=5
+
+StandardOutput=append:/var/log/equipment/rerank.log
+StandardError=append:/var/log/equipment/rerank.log
+
+[Install]
+WantedBy=multi-user.target

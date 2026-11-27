@@ -1,0 +1,36 @@
+[Unit]
+Description=装备数据治理 · 产品服务（门户 + 全部 API）
+Documentation=file:/opt/equipment/platform/README.md
+After=network-online.target
+Wants=network-online.target
+# 说明：两个引擎内核由产品服务自身在启动时后台拉起（platform/product/kernels.py warmup），
+#       不需要单独的 systemd 单元；重排服务不可用时检索会自动回落纯混合排序，也不构成强依赖。
+
+[Service]
+Type=simple
+User=equipment
+Group=equipment
+WorkingDirectory=/opt/equipment
+
+# ★ 配置只能放这一份 —— platform/gateway/engine_client.py:61 在拉起内核子进程时会
+#   强制把 EQUIPMENT_ENV 指到 platform/config/equipment.env（不继承外部值）。
+#   若这里指向别处，会出现「产品服务读 A、两个内核读 B」，内核会因路径错误起不来。
+#   详见 deploy/d3000/README.md §3.1。
+Environment=EQUIPMENT_ENV=/opt/equipment/platform/config/equipment.env
+Environment=PYTHONIOENCODING=utf-8
+Environment=PYTHONUTF8=1
+Environment=LANG=zh_CN.UTF-8
+
+ExecStart=/opt/equipment/venvs/product/bin/python /opt/equipment/platform/serve.py
+
+# 产品会派生内核子进程：停止时按整个进程组回收，避免内核变孤儿进程
+KillMode=control-group
+TimeoutStopSec=30
+Restart=on-failure
+RestartSec=5
+
+StandardOutput=append:/var/log/equipment/product.log
+StandardError=append:/var/log/equipment/product.log
+
+[Install]
+WantedBy=multi-user.target

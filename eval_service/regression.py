@@ -205,6 +205,17 @@ class RegressionRunner:
                     },
                     "contexts": scored.get("contexts") or "",
                     "judge_reason": scored.get("judge_reason"),
+                    # 发布卡点（ADR-D86）要判「无新增严重坏例」，必须留下分级与装备域三维；
+                    # 只存 5 维均值的话，卡点只能数「退步了几条」，数不出「有没有 P0」。
+                    "safety_compliance": scored.get("safety_compliance"),
+                    "version_currency": scored.get("version_currency"),
+                    "terminology_norm": scored.get("terminology_norm"),
+                    "hallucination_risk": scored.get("hallucination_risk"),
+                    "knowledge_gap": bool(scored.get("knowledge_gap")),
+                    "error_cause": scored.get("error_cause"),
+                    # severity_of 对「非 badcase 但 KC<=3 / knowledge_gap」也会返回 P2，
+                    # 直接全量调用会让 P2 虚高（P8 踩过一次），所以只对 badcase 行分级。
+                    "severity": metrics.severity_of(scored) if scored.get("badcase") else None,
                 }
                 self._log(f"[{idx}/{len(items)}] {item.question[:26]}… CSI={scored.get('csi')} {scored.get('verdict')}")
             except Exception as exc:  # noqa: BLE001 - 单条失败不中断
@@ -215,6 +226,11 @@ class RegressionRunner:
         comparison = self.compare(baseline, current)
 
         paths = self.write_outputs(comparison, current, baseline_path, save_baseline)
+        # 发布卡点「无新增严重坏例」的判定依据（ADR-D86）：基线没有 p0_ids 时（旧版
+        # baseline.json 不存分级）把本次全部 P0 当新增处理——宁可误阻断，不可漏放。
+        p0_ids = [r.get("id") for r in current.values() if r.get("severity") == "P0"]
+        base_p0 = {str(x) for x in ((baseline or {}).get("p0_ids") or [])}
+        new_p0 = [i for i in p0_ids if str(i) not in base_p0]
         stats = {
             "total": len(items),
             "scored": len(current),
@@ -225,6 +241,9 @@ class RegressionRunner:
             "mean_csi": comparison["summary"]["mean_csi"],
             "mean_delta": comparison["summary"]["mean_delta"],
             "p_value": comparison["summary"]["p_value"],
+            "p0": len(p0_ids),
+            "new_p0": len(new_p0),
+            "new_p0_ids": new_p0,
         }
         self.store.finish_run(run_id, "success" if not errors else "success", stats,
                               notes=";".join(errors[:5]) if errors else None)
@@ -257,12 +276,19 @@ class RegressionRunner:
                 "error_cause": row.get("error_cause"),
                 "dimensions": row.get("dimensions"),
                 "tags": row.get("tags"),
+                # 卡点要比「新增」P0，基线必须记住自己有哪些 P0（ADR-D86）
+                "severity": row.get("severity"),
+                "safety_compliance": row.get("safety_compliance"),
+                "version_currency": row.get("version_currency"),
+                "terminology_norm": row.get("terminology_norm"),
+                "hallucination_risk": row.get("hallucination_risk"),
             }
         csis = [r["csi"] for r in current.values() if r.get("csi") is not None]
         return {
             "generated_at": datetime.now().isoformat(timespec="seconds"),
             "count": len(current),
             "mean_csi": metrics.mean(csis),
+            "p0_ids": [r.get("id") for r in current.values() if r.get("severity") == "P0"],
             "items": items,
         }
 
@@ -455,6 +481,37 @@ class RegressionRunner:
                     r["judge_reason"], current[r["question"]]["answer"],
                 ])
         out["csv"] = csv_path
+
+        # 逐条完整结果（含分级与装备域三维）：发布卡点 `gates` 从这里读「新增 P0」，
+        # 不再另跑一遍回归（跑一次要调 12 条 LLM，产品进程里也跑不了）。ADR-D86。
+        items_path = self.out_dir / "regression_items.json"
+        items_payload = {
+            "generated_at": datetime.now().isoformat(timespec="seconds"),
+            "mode": "mock" if self.cfg.mock else "live",
+            "count": len(current),
+            "items": [
+                {
+                    "id": row.get("id"),
+                    "question": question,
+                    "tags": row.get("tags"),
+                    "csi": row.get("csi"),
+                    "verdict": row.get("verdict"),
+                    "badcase": row.get("badcase"),
+                    "severity": row.get("severity"),
+                    "knowledge_gap": row.get("knowledge_gap"),
+                    "error_cause": row.get("error_cause"),
+                    "annotation_label": row.get("annotation_label"),
+                    "hallucination_risk": row.get("hallucination_risk"),
+                    "safety_compliance": row.get("safety_compliance"),
+                    "version_currency": row.get("version_currency"),
+                    "terminology_norm": row.get("terminology_norm"),
+                    "dimensions": row.get("dimensions"),
+                }
+                for question, row in sorted(current.items(), key=lambda kv: str(kv[1].get("id") or ""))
+            ],
+        }
+        items_path.write_text(json.dumps(items_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        out["items"] = items_path
 
         if save_baseline:
             payload = self.build_baseline(current)

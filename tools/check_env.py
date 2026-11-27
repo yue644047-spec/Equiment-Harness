@@ -94,7 +94,7 @@ def explain_status(status: int) -> str:
         0: "无法连接，请检查 DIFY_BASE_URL 与网络/代理",
         401: "鉴权失败：API Key 错误、已删除或复制不完整",
         403: "无权限：密钥不属于该应用，或工作区权限受限",
-        404: "接口不存在：BASE_URL 可能缺少或多了路径（应形如 https://cloud.dify.ai）",
+        404: "接口不存在：BASE_URL 只填到协议+主机+端口，不要再带路径或斜杠",
         429: "触发限流，请稍后重试",
     }.get(status, "")
 

@@ -1,0 +1,37 @@
+{
+  "current": {
+    "batch": "B3-product",
+    "since": "",
+    "until": "",
+    "total": 63,
+    "gaps": 28,
+    "gap_rate_pct": 44.44444444444444,
+    "ci95_low_pct": 32.17405674616376,
+    "ci95_high_pct": 56.71483214272512,
+    "small_sample": true,
+    "note": "样本不足，仅供参考（n=63 < 100）",
+    "target_pct": 10.0,
+    "target_pass": false,
+    "created_at": "2026-10-09T03:40:30"
+  },
+  "previous": {
+    "batch": "B2-eval-rule",
+    "since": "",
+    "until": "",
+    "total": 15,
+    "gaps": 2,
+    "gap_rate_pct": 13.333333333333334,
+    "ci95_low_pct": 0.0,
+    "ci95_high_pct": 30.536399382194553,
+    "small_sample": true,
+    "note": "样本不足，仅供参考（n=15 < 100）",
+    "target_pct": 10.0,
+    "target_pass": false,
+    "created_at": "2026-10-09T03:40:30"
+  },
+  "compare": {
+    "z": 2.22585813663954,
+    "significant": true,
+    "note": "差异显著（|z|>1.96）"
+  }
+}

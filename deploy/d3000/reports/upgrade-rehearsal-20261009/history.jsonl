@@ -1,0 +1,4 @@
+{"action": "upgrade", "version": "v2.0.0", "previous": "", "ok": false, "stage": "done", "selfcheck": true, "regression": false, "rollback_reason": "回归不通过", "at": "2026-10-09T03:54:39"}
+{"action": "rollback", "version": "v2.0.0", "previous": "v2.0.0", "ok": true, "automatic": true, "selfcheck": true, "at": "2026-10-09T03:54:48"}
+{"action": "upgrade", "version": "v2.0.1", "previous": "v2.0.0", "ok": false, "stage": "done", "selfcheck": true, "regression": false, "rollback_reason": "回归不通过", "at": "2026-10-09T03:57:29"}
+{"action": "rollback", "version": "v2.0.0", "previous": "v2.0.1", "ok": true, "automatic": true, "selfcheck": true, "at": "2026-10-09T03:57:36"}

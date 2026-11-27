@@ -485,8 +485,9 @@ class Judge:
         if extra_meta and extra_meta.get("app_id"):
             meta["app_id"] = extra_meta["app_id"]
         suggestion = message.get("receipt_suggestion") or message.get("feedback_content") or ""
-        # 主观三项（docs/01）：门户回执当前只采到「满意度」，有用性与体验感待补采，
-        # 缺项传空串，DSL 侧按「用户未评分」处理（不参与 SSI，而不是记 0 分）。
+        # 主观三项（docs/01 V2.2 §2.1）：满意度 / 有用性 / 体验感，同为「主观维度」内等权的三项。
+        # 门户三问面板与对话内回执都可能只填部分项；缺项传空串，DSL 侧与评测服务侧
+        # 一律按「未评分」处理（不进 SSI 的分子与分母，既不记 0 分也不补 3 分）。
         receipt_score = message.get("receipt_score")
         if receipt_score in (None, ""):
             normalized = normalize_user_score(message.get("user_score_raw"))
@@ -616,6 +617,8 @@ class Judge:
         derived = derive(
             clean["factual_accuracy"], clean["knowledge_completeness"],
             clean["relevance"], clean["clarity"], clean["knowledge_gap"], raw_user_score,
+            usefulness=message.get("receipt_usefulness"),
+            experience=message.get("receipt_experience"),
             safety_compliance=clean["safety_compliance"],
             version_currency=clean["version_currency"],
             terminology_norm=clean["terminology_norm"],

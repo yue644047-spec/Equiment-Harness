@@ -15,38 +15,38 @@ DQI 定义：
 from __future__ import annotations
 
 import csv
-import math
 from collections import Counter, defaultdict
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence
 
 from attribution import DEFECT_TYPES
 from corpus import CorpusIndex
 
-#: 严重度权重（用于 DQI）
-SEV_WEIGHT = {"P0": 5, "P1": 2, "P2": 1}
+# DQI 的公式、权重、样本门槛、Wilson 区间**只在 metrics.py 定义一份**（ADR-D84）：
+# 产品侧的文档记分卡（`platform/product/evalstats.py`）也 import 那份，
+# 两处各写一遍就会漂移——权重改一处，另一处不知道。
+try:  # 以包方式导入（产品服务 / 门禁 tools 从仓库根 import eval_service.*）
+    from eval_service.metrics import (  # noqa: F401  （SEV_WEIGHT / MIN_SAMPLES 为对外保留名）
+        MIN_SAMPLES,
+        SEV_WEIGHT,
+        defect_density,
+        dqi_from_counts,
+        weighted_defects,
+        wilson_interval,
+    )
+except ImportError:  # 以脚本方式运行（cli.py 把本目录插在 sys.path[0]）
+    from metrics import (  # type: ignore[no-redef]  # noqa: F401
+        MIN_SAMPLES,
+        SEV_WEIGHT,
+        defect_density,
+        dqi_from_counts,
+        weighted_defects,
+        wilson_interval,
+    )
 
-#: 最小样本量：低于此值不出结论
-MIN_SAMPLES = 8
-
+#: 未归因探针的口径名（没有任何检索片段的回答不构成某份资料的探针）
 UNATTRIBUTED = "（未归因）"
-
-
-def wilson_interval(k: int, n: int, z: float = 1.96) -> Tuple[Optional[float], Optional[float]]:
-    """二项比例的 Wilson 区间（小样本下比正态近似稳健）。
-
-    :param k: 缺陷数
-    :param n: 探针数
-    :return: (下界, 上界)，均为 0~1；n=0 时返回 (None, None)
-    """
-    if n <= 0:
-        return None, None
-    phat = k / n
-    denom = 1 + z * z / n
-    centre = phat + z * z / (2 * n)
-    margin = z * math.sqrt(phat * (1 - phat) / n + z * z / (4 * n * n))
-    return max(0.0, (centre - margin) / denom), min(1.0, (centre + margin) / denom)
 
 
 def defect_label(code: str) -> str:
@@ -97,13 +97,14 @@ def build_rows(
     rows: List[Dict[str, Any]] = []
     for doc_no, n in probes.items():
         counts = sev_counts.get(doc_no, Counter())
-        weighted = sum(SEV_WEIGHT.get(sev, 1) * counts.get(sev, 0) for sev in ("P0", "P1", "P2"))
-        defect_total = sum(counts.values())
+        p0 = counts.get("P0", 0)
+        p1 = counts.get("P1", 0)
+        p2 = counts.get("P2", 0)
+        defect_total = p0 + p1 + p2
         sufficient = n >= MIN_SAMPLES
-        density = round(weighted / n * 100, 1) if n else None
-        score = None
-        if sufficient:
-            score = round(100 * (1 - min(1.0, weighted / n)), 1)
+        density = defect_density(p0, p1, p2, n)
+        # 样本不足时 dqi_from_counts 返回 None（不拿「零缺陷」冒充「质量满分」）
+        score = dqi_from_counts(p0, p1, p2, n)
 
         info = corpus.docs.get(doc_no) if corpus else None
         clauses_total = corpus.clauses_total(doc_no) if corpus else None

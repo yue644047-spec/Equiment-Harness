@@ -4,6 +4,7 @@ setlocal
 cd /d "%~dp0"
 
 set "PYEXE="
+if exist "%~dp0.venv\Scripts\python.exe" set "PYEXE=%~dp0.venv\Scripts\python.exe"
 if exist "D:\ProgramData\anaconda3\python.exe" set "PYEXE=D:\ProgramData\anaconda3\python.exe"
 if not defined PYEXE (
   where py >nul 2>nul && set "PYEXE=py -3"

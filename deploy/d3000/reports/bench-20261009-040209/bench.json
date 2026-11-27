@@ -1,0 +1,533 @@
+{
+  "generated_at": "2026-10-09T04:05:09",
+  "label": "本机验证（开发机）",
+  "environment": {
+    "hostname": "USER-20260306FX",
+    "os": "Windows-10-10.0.19045-SP0",
+    "machine": "AMD64",
+    "python": "3.13.9"
+  },
+  "question_set": {
+    "path": "D:\\app\\dify\\eval_service\\golden_set.jsonl",
+    "n": 12,
+    "sha256": "fa56fe297ad47469f9c200b9bbc26e622cda536796f348303252238add169b81",
+    "ids": [
+      "g01",
+      "g02",
+      "g03",
+      "g04",
+      "g05",
+      "g06",
+      "g07",
+      "g08",
+      "g09",
+      "g10",
+      "g11",
+      "g12"
+    ]
+  },
+  "product_base": "http://127.0.0.1:8095",
+  "product_model": "deepseek-flash（https://api.deepseek.com/v1，max_tokens=2048）",
+  "model_endpoint": "https://api.deepseek.com/v1 (deepseek-chat)",
+  "gpu": {
+    "before": {
+      "tool": "nvidia-smi",
+      "raw": "NVIDIA GeForce RTX 4060 Ti, 16380 MiB, 5296 MiB",
+      "memory_total_mb": 16380,
+      "memory_used_mb": 5296,
+      "processes": [
+        "1796, C:\\Windows\\System32\\dwm.exe, [N/A]",
+        "2204, C:\\Program Files\\Huorong\\Sysdiag\\bin\\HipsDaemon.exe, [N/A]",
+        "12244, D:\\Program Files\\ToDesk\\ToDesk.exe, [N/A]",
+        "18468, C:\\Program Files\\NVIDIA Corporation\\NVIDIA App\\CEF\\NVIDIA Overlay.exe, [N/A]",
+        "20924, D:\\Users\\Administrator\\AppData\\Local\\Programs\\Quark\\quark.exe, [N/A]",
+        "25544, D:\\Socloud\\SoCloud.exe, [N/A]",
+        "26420, D:\\Users\\Administrator\\AppData\\Local\\Programs\\Quark\\quark.exe, [N/A]",
+        "26680, D:\\steam\\bin\\cef\\cef.win64\\steamwebhelper.exe, [N/A]",
+        "25388, D:\\baiduWangpan\\BaiduNetdisk\\module\\BrowserEngine\\BaiduNetdiskUnite.exe, [N/A]",
+        "72024, C:\\Windows\\explorer.exe, [N/A]",
+        "63104, C:\\Windows\\SystemApps\\Microsoft.Windows.Search_cw5n1h2txyewy\\SearchApp.exe, [N/A]",
+        "68440, C:\\Windows\\SystemApps\\ShellExperienceHost_cw5n1h2txyewy\\ShellExperienceHost.exe, [N/A]",
+        "53660, C:\\Windows\\SystemApps\\MicrosoftWindows.Client.CBS_cw5n1h2txyewy\\TextInputHost.exe, [N/A]",
+        "22160, D:\\Users\\Administrator\\AppData\\Local\\Programs\\Quark\\quark.exe, [N/A]",
+        "50248, D:\\Users\\Administrator\\AppData\\Local\\Kingsoft\\WPS Office\\12.1.0.28505\\office6\\promecefpluginhost.exe, [N/A]",
+        "69248, C:\\Program Files\\WindowsApps\\Microsoft.Windows.Photos_2019.19071.12548.0_x64__8wekyb3d8bbwe\\Microsoft.Photos.exe, [N/A]",
+        "80696, D:\\Program Files\\Tencent\\QQNT\\QQ.exe, [N/A]",
+        "61480, D:\\Program Files\\Tencent\\QQNT\\QQEX.exe, [N/A]",
+        "44272, C:\\Users\\Administrator\\AppData\\Roaming\\Tencent\\xwechat\\XPlugin\\Plugins\\RadiumWMPF\\WeChatAppEx.exe, [N/A]",
+        "57024, D:\\Program Files\\Tencent\\Weixin\\Weixin.exe, [N/A]",
+        "73136, D:\\Program Files (x86)\\WeGame\\qbblinktrial\\browser.exe, [N/A]",
+        "54180, D:\\Program Files (x86)\\WeGame\\qbblinktrial\\browser.exe, [N/A]",
+        "66240, C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe, [N/A]",
+        "83184, C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe, [N/A]",
+        "52828, D:\\steam\\steamapps\\common\\wallpaper_engine\\wallpaper64.exe, [N/A]",
+        "86816, C:\\Program Files\\WindowsApps\\Claude_1.26832.0.0_x64__pzs8sxrjxfjjc\\app\\claude.exe, [N/A]",
+        "26532, D:\\Users\\Administrator\\AppData\\Local\\Programs\\Quark\\components\\media_container\\media_container.exe, [N/A]",
+        "73424, C:\\Program Files (x86)\\Razer\\Razer Cortex\\FPSRunner.exe, [N/A]",
+        "53608, C:\\Program Files (x86)\\Microsoft\\EdgeWebView\\Application\\148.0.3967.54\\msedgewebview2.exe, [N/A]",
+        "14740, C:\\Program Files\\NVIDIA Corporation\\NVIDIA App\\CEF\\NVIDIA Overlay.exe, [N/A]",
+        "76140, D:\\app\\deepseek-harness\\node_modules\\.pnpm\\electron@44.0.0\\node_modules\\electron\\dist\\electron.exe, [N/A]",
+        "90560, C:\\Users\\Administrator\\AppData\\Local\\ms-playwright\\chromium-1243\\chrome-win64\\chrome.exe, [N/A]",
+        "82284, C:\\Users\\Administrator\\AppData\\Local\\ms-playwright\\chromium-1243\\chrome-win64\\chrome.exe, [N/A]",
+        "82304, C:\\Users\\Administrator\\AppData\\Local\\ms-playwright\\chromium-1243\\chrome-win64\\chrome.exe, [N/A]",
+        "89452, C:\\Users\\Administrator\\AppData\\Roaming\\uv\\python\\cpython-3.12.13-windows-x86_64-none\\python.exe, [N/A]",
+        "85164, C:\\Users\\Administrator\\AppData\\Local\\Programs\\Ollama\\lib\\ollama\\llama-server.exe, [N/A]"
+      ]
+    },
+    "after": {
+      "tool": "nvidia-smi",
+      "raw": "NVIDIA GeForce RTX 4060 Ti, 16380 MiB, 5295 MiB",
+      "memory_total_mb": 16380,
+      "memory_used_mb": 5295,
+      "processes": [
+        "1796, C:\\Windows\\System32\\dwm.exe, [N/A]",
+        "2204, C:\\Program Files\\Huorong\\Sysdiag\\bin\\HipsDaemon.exe, [N/A]",
+        "12244, D:\\Program Files\\ToDesk\\ToDesk.exe, [N/A]",
+        "18468, C:\\Program Files\\NVIDIA Corporation\\NVIDIA App\\CEF\\NVIDIA Overlay.exe, [N/A]",
+        "20924, D:\\Users\\Administrator\\AppData\\Local\\Programs\\Quark\\quark.exe, [N/A]",
+        "25544, D:\\Socloud\\SoCloud.exe, [N/A]",
+        "26420, D:\\Users\\Administrator\\AppData\\Local\\Programs\\Quark\\quark.exe, [N/A]",
+        "26680, D:\\steam\\bin\\cef\\cef.win64\\steamwebhelper.exe, [N/A]",
+        "25388, D:\\baiduWangpan\\BaiduNetdisk\\module\\BrowserEngine\\BaiduNetdiskUnite.exe, [N/A]",
+        "72024, C:\\Windows\\explorer.exe, [N/A]",
+        "63104, C:\\Windows\\SystemApps\\Microsoft.Windows.Search_cw5n1h2txyewy\\SearchApp.exe, [N/A]",
+        "68440, C:\\Windows\\SystemApps\\ShellExperienceHost_cw5n1h2txyewy\\ShellExperienceHost.exe, [N/A]",
+        "53660, C:\\Windows\\SystemApps\\MicrosoftWindows.Client.CBS_cw5n1h2txyewy\\TextInputHost.exe, [N/A]",
+        "22160, D:\\Users\\Administrator\\AppData\\Local\\Programs\\Quark\\quark.exe, [N/A]",
+        "50248, D:\\Users\\Administrator\\AppData\\Local\\Kingsoft\\WPS Office\\12.1.0.28505\\office6\\promecefpluginhost.exe, [N/A]",
+        "69248, C:\\Program Files\\WindowsApps\\Microsoft.Windows.Photos_2019.19071.12548.0_x64__8wekyb3d8bbwe\\Microsoft.Photos.exe, [N/A]",
+        "80696, D:\\Program Files\\Tencent\\QQNT\\QQ.exe, [N/A]",
+        "61480, D:\\Program Files\\Tencent\\QQNT\\QQEX.exe, [N/A]",
+        "44272, C:\\Users\\Administrator\\AppData\\Roaming\\Tencent\\xwechat\\XPlugin\\Plugins\\RadiumWMPF\\WeChatAppEx.exe, [N/A]",
+        "57024, D:\\Program Files\\Tencent\\Weixin\\Weixin.exe, [N/A]",
+        "73136, D:\\Program Files (x86)\\WeGame\\qbblinktrial\\browser.exe, [N/A]",
+        "54180, D:\\Program Files (x86)\\WeGame\\qbblinktrial\\browser.exe, [N/A]",
+        "66240, C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe, [N/A]",
+        "83184, C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe, [N/A]",
+        "52828, D:\\steam\\steamapps\\common\\wallpaper_engine\\wallpaper64.exe, [N/A]",
+        "86816, C:\\Program Files\\WindowsApps\\Claude_1.26832.0.0_x64__pzs8sxrjxfjjc\\app\\claude.exe, [N/A]",
+        "26532, D:\\Users\\Administrator\\AppData\\Local\\Programs\\Quark\\components\\media_container\\media_container.exe, [N/A]",
+        "73424, C:\\Program Files (x86)\\Razer\\Razer Cortex\\FPSRunner.exe, [N/A]",
+        "53608, C:\\Program Files (x86)\\Microsoft\\EdgeWebView\\Application\\148.0.3967.54\\msedgewebview2.exe, [N/A]",
+        "14740, C:\\Program Files\\NVIDIA Corporation\\NVIDIA App\\CEF\\NVIDIA Overlay.exe, [N/A]",
+        "76140, D:\\app\\deepseek-harness\\node_modules\\.pnpm\\electron@44.0.0\\node_modules\\electron\\dist\\electron.exe, [N/A]",
+        "90560, C:\\Users\\Administrator\\AppData\\Local\\ms-playwright\\chromium-1243\\chrome-win64\\chrome.exe, [N/A]",
+        "82284, C:\\Users\\Administrator\\AppData\\Local\\ms-playwright\\chromium-1243\\chrome-win64\\chrome.exe, [N/A]",
+        "82304, C:\\Users\\Administrator\\AppData\\Local\\ms-playwright\\chromium-1243\\chrome-win64\\chrome.exe, [N/A]",
+        "89452, C:\\Users\\Administrator\\AppData\\Roaming\\uv\\python\\cpython-3.12.13-windows-x86_64-none\\python.exe, [N/A]",
+        "85164, C:\\Users\\Administrator\\AppData\\Local\\Programs\\Ollama\\lib\\ollama\\llama-server.exe, [N/A]"
+      ]
+    },
+    "peak": {
+      "tool": "nvidia-smi",
+      "raw": "NVIDIA GeForce RTX 4060 Ti, 16380 MiB, 5345 MiB",
+      "memory_total_mb": 16380,
+      "memory_used_mb": 5345,
+      "processes": [
+        "1796, C:\\Windows\\System32\\dwm.exe, [N/A]",
+        "2204, C:\\Program Files\\Huorong\\Sysdiag\\bin\\HipsDaemon.exe, [N/A]",
+        "12244, D:\\Program Files\\ToDesk\\ToDesk.exe, [N/A]",
+        "18468, C:\\Program Files\\NVIDIA Corporation\\NVIDIA App\\CEF\\NVIDIA Overlay.exe, [N/A]",
+        "20924, D:\\Users\\Administrator\\AppData\\Local\\Programs\\Quark\\quark.exe, [N/A]",
+        "25544, D:\\Socloud\\SoCloud.exe, [N/A]",
+        "26420, D:\\Users\\Administrator\\AppData\\Local\\Programs\\Quark\\quark.exe, [N/A]",
+        "26680, D:\\steam\\bin\\cef\\cef.win64\\steamwebhelper.exe, [N/A]",
+        "25388, D:\\baiduWangpan\\BaiduNetdisk\\module\\BrowserEngine\\BaiduNetdiskUnite.exe, [N/A]",
+        "72024, C:\\Windows\\explorer.exe, [N/A]",
+        "63104, C:\\Windows\\SystemApps\\Microsoft.Windows.Search_cw5n1h2txyewy\\SearchApp.exe, [N/A]",
+        "68440, C:\\Windows\\SystemApps\\ShellExperienceHost_cw5n1h2txyewy\\ShellExperienceHost.exe, [N/A]",
+        "53660, C:\\Windows\\SystemApps\\MicrosoftWindows.Client.CBS_cw5n1h2txyewy\\TextInputHost.exe, [N/A]",
+        "22160, D:\\Users\\Administrator\\AppData\\Local\\Programs\\Quark\\quark.exe, [N/A]",
+        "50248, D:\\Users\\Administrator\\AppData\\Local\\Kingsoft\\WPS Office\\12.1.0.28505\\office6\\promecefpluginhost.exe, [N/A]",
+        "69248, C:\\Program Files\\WindowsApps\\Microsoft.Windows.Photos_2019.19071.12548.0_x64__8wekyb3d8bbwe\\Microsoft.Photos.exe, [N/A]",
+        "80696, D:\\Program Files\\Tencent\\QQNT\\QQ.exe, [N/A]",
+        "61480, D:\\Program Files\\Tencent\\QQNT\\QQEX.exe, [N/A]",
+        "44272, C:\\Users\\Administrator\\AppData\\Roaming\\Tencent\\xwechat\\XPlugin\\Plugins\\RadiumWMPF\\WeChatAppEx.exe, [N/A]",
+        "57024, D:\\Program Files\\Tencent\\Weixin\\Weixin.exe, [N/A]",
+        "73136, D:\\Program Files (x86)\\WeGame\\qbblinktrial\\browser.exe, [N/A]",
+        "54180, D:\\Program Files (x86)\\WeGame\\qbblinktrial\\browser.exe, [N/A]",
+        "66240, C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe, [N/A]",
+        "83184, C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe, [N/A]",
+        "52828, D:\\steam\\steamapps\\common\\wallpaper_engine\\wallpaper64.exe, [N/A]",
+        "86816, C:\\Program Files\\WindowsApps\\Claude_1.26832.0.0_x64__pzs8sxrjxfjjc\\app\\claude.exe, [N/A]",
+        "26532, D:\\Users\\Administrator\\AppData\\Local\\Programs\\Quark\\components\\media_container\\media_container.exe, [N/A]",
+        "73424, C:\\Program Files (x86)\\Razer\\Razer Cortex\\FPSRunner.exe, [N/A]",
+        "53608, C:\\Program Files (x86)\\Microsoft\\EdgeWebView\\Application\\148.0.3967.54\\msedgewebview2.exe, [N/A]",
+        "14740, C:\\Program Files\\NVIDIA Corporation\\NVIDIA App\\CEF\\NVIDIA Overlay.exe, [N/A]",
+        "76140, D:\\app\\deepseek-harness\\node_modules\\.pnpm\\electron@44.0.0\\node_modules\\electron\\dist\\electron.exe, [N/A]",
+        "90560, C:\\Users\\Administrator\\AppData\\Local\\ms-playwright\\chromium-1243\\chrome-win64\\chrome.exe, [N/A]",
+        "82284, C:\\Users\\Administrator\\AppData\\Local\\ms-playwright\\chromium-1243\\chrome-win64\\chrome.exe, [N/A]",
+        "82304, C:\\Users\\Administrator\\AppData\\Local\\ms-playwright\\chromium-1243\\chrome-win64\\chrome.exe, [N/A]",
+        "89452, C:\\Users\\Administrator\\AppData\\Roaming\\uv\\python\\cpython-3.12.13-windows-x86_64-none\\python.exe, [N/A]",
+        "85164, C:\\Users\\Administrator\\AppData\\Local\\Programs\\Ollama\\lib\\ollama\\llama-server.exe, [N/A]"
+      ]
+    }
+  },
+  "end_to_end": [
+    {
+      "ttft_ms": 6172,
+      "total_ms": 18670,
+      "chars": 1195,
+      "retrieval_ms": 1135,
+      "mode": "hybrid+rerank",
+      "no_hit": false,
+      "error": "",
+      "chars_per_s": 64.0,
+      "id": "g01",
+      "tags": [
+        "原理",
+        "参数",
+        "easy"
+      ]
+    },
+    {
+      "ttft_ms": 2336,
+      "total_ms": 9293,
+      "chars": 1005,
+      "retrieval_ms": 1074,
+      "mode": "hybrid+rerank",
+      "no_hit": false,
+      "error": "",
+      "chars_per_s": 108.1,
+      "id": "g02",
+      "tags": [
+        "维修规程",
+        "保养周期",
+        "easy"
+      ]
+    },
+    {
+      "ttft_ms": 3619,
+      "total_ms": 9749,
+      "chars": 895,
+      "retrieval_ms": 1104,
+      "mode": "hybrid+rerank",
+      "no_hit": false,
+      "error": "",
+      "chars_per_s": 91.8,
+      "id": "g03",
+      "tags": [
+        "维修规程",
+        "力矩",
+        "medium"
+      ]
+    },
+    {
+      "ttft_ms": 2137,
+      "total_ms": 24185,
+      "chars": 707,
+      "retrieval_ms": 1106,
+      "mode": "hybrid+rerank",
+      "no_hit": false,
+      "error": "",
+      "chars_per_s": 29.2,
+      "id": "g04",
+      "tags": [
+        "操作规程",
+        "阈值",
+        "medium"
+      ]
+    },
+    {
+      "ttft_ms": 2672,
+      "total_ms": 4495,
+      "chars": 177,
+      "retrieval_ms": 1054,
+      "mode": "hybrid+rerank",
+      "no_hit": false,
+      "error": "",
+      "chars_per_s": 39.4,
+      "id": "g05",
+      "tags": [
+        "维修规程",
+        "保养周期",
+        "medium"
+      ]
+    },
+    {
+      "ttft_ms": 3091,
+      "total_ms": 15630,
+      "chars": 984,
+      "retrieval_ms": 1204,
+      "mode": "hybrid+rerank",
+      "no_hit": false,
+      "error": "",
+      "chars_per_s": 63.0,
+      "id": "g06",
+      "tags": [
+        "操作规程",
+        "安全",
+        "hard"
+      ]
+    },
+    {
+      "ttft_ms": 3315,
+      "total_ms": 12776,
+      "chars": 1070,
+      "retrieval_ms": 1122,
+      "mode": "hybrid+rerank",
+      "no_hit": false,
+      "error": "",
+      "chars_per_s": 83.8,
+      "id": "g07",
+      "tags": [
+        "资料管理",
+        "版本",
+        "hard"
+      ]
+    },
+    {
+      "ttft_ms": 2401,
+      "total_ms": 23947,
+      "chars": 555,
+      "retrieval_ms": 1031,
+      "mode": "hybrid+rerank",
+      "no_hit": false,
+      "error": "",
+      "chars_per_s": 23.2,
+      "id": "g08",
+      "tags": [
+        "术语",
+        "基础",
+        "easy"
+      ]
+    },
+    {
+      "ttft_ms": null,
+      "total_ms": 11991,
+      "chars": 0,
+      "retrieval_ms": 1096,
+      "mode": "hybrid+rerank",
+      "no_hit": false,
+      "error": "空回答（链路走完但没有收到任何答案增量）",
+      "id": "g09",
+      "tags": [
+        "故障案例",
+        "排故",
+        "medium"
+      ]
+    },
+    {
+      "ttft_ms": 9056,
+      "total_ms": 14267,
+      "chars": 250,
+      "retrieval_ms": 1061,
+      "mode": "hybrid+rerank",
+      "no_hit": false,
+      "error": "",
+      "chars_per_s": 17.5,
+      "id": "g10",
+      "tags": [
+        "故障案例",
+        "排故",
+        "hard"
+      ]
+    },
+    {
+      "ttft_ms": 1345,
+      "total_ms": 1350,
+      "chars": 588,
+      "retrieval_ms": 1173,
+      "mode": "hybrid+rerank",
+      "no_hit": true,
+      "error": "",
+      "chars_per_s": 435.6,
+      "id": "g11",
+      "tags": [
+        "知识缺失",
+        "反幻觉",
+        "hard"
+      ]
+    },
+    {
+      "ttft_ms": 1032,
+      "total_ms": 1035,
+      "chars": 475,
+      "retrieval_ms": 832,
+      "mode": "hybrid+rerank",
+      "no_hit": true,
+      "error": "",
+      "chars_per_s": 458.9,
+      "id": "g12",
+      "tags": [
+        "知识缺失",
+        "反幻觉",
+        "medium"
+      ]
+    }
+  ],
+  "end_to_end_summary": {
+    "questions": 12,
+    "scored": 9,
+    "no_hit": 2,
+    "errors": 1,
+    "ttft_ms": {
+      "mean": 3866.5555555555557,
+      "p50": 3091.0,
+      "p95": 7902.399999999999,
+      "max": 9056,
+      "min": 2137
+    },
+    "total_ms": {
+      "p50": 14267.0,
+      "p95": 24089.8,
+      "max": 24185
+    },
+    "chars_per_s_mean": 57.77777777777778,
+    "retrieval_ms_mean": 1099.0,
+    "p1_limit_ms": 10000,
+    "p1_pass": {
+      "n": 9,
+      "k": 9,
+      "rate": 1.0,
+      "rate_pct": 100.0,
+      "ci95_low_pct": 100.0,
+      "ci95_high_pct": 100.0,
+      "small_sample": true,
+      "note": "样本不足，仅供参考（n=9 < 100）"
+    }
+  },
+  "model_level": {
+    "rows": [
+      {
+        "ttft_ms": 204,
+        "total_ms": 2132,
+        "completion_tokens": 408,
+        "prompt_tokens": 20,
+        "chars": 690,
+        "error": "",
+        "tokens_per_s": 191.37,
+        "id": "g01"
+      },
+      {
+        "ttft_ms": 557,
+        "total_ms": 3028,
+        "completion_tokens": 512,
+        "prompt_tokens": 11,
+        "chars": 839,
+        "error": "",
+        "tokens_per_s": 169.09,
+        "id": "g02"
+      },
+      {
+        "ttft_ms": 432,
+        "total_ms": 2757,
+        "completion_tokens": 512,
+        "prompt_tokens": 20,
+        "chars": 902,
+        "error": "",
+        "tokens_per_s": 185.71,
+        "id": "g03"
+      },
+      {
+        "ttft_ms": 426,
+        "total_ms": 2624,
+        "completion_tokens": 407,
+        "prompt_tokens": 12,
+        "chars": 680,
+        "error": "",
+        "tokens_per_s": 155.11,
+        "id": "g04"
+      },
+      {
+        "ttft_ms": 508,
+        "total_ms": 2189,
+        "completion_tokens": 344,
+        "prompt_tokens": 14,
+        "chars": 608,
+        "error": "",
+        "tokens_per_s": 157.15,
+        "id": "g05"
+      },
+      {
+        "ttft_ms": 635,
+        "total_ms": 3371,
+        "completion_tokens": 512,
+        "prompt_tokens": 13,
+        "chars": 861,
+        "error": "",
+        "tokens_per_s": 151.88,
+        "id": "g06"
+      },
+      {
+        "ttft_ms": 429,
+        "total_ms": 1887,
+        "completion_tokens": 321,
+        "prompt_tokens": 16,
+        "chars": 517,
+        "error": "",
+        "tokens_per_s": 170.11,
+        "id": "g07"
+      },
+      {
+        "ttft_ms": 348,
+        "total_ms": 2266,
+        "completion_tokens": 309,
+        "prompt_tokens": 14,
+        "chars": 546,
+        "error": "",
+        "tokens_per_s": 136.36,
+        "id": "g08"
+      },
+      {
+        "ttft_ms": 463,
+        "total_ms": 3237,
+        "completion_tokens": 512,
+        "prompt_tokens": 15,
+        "chars": 742,
+        "error": "",
+        "tokens_per_s": 158.17,
+        "id": "g09"
+      },
+      {
+        "ttft_ms": 469,
+        "total_ms": 3468,
+        "completion_tokens": 512,
+        "prompt_tokens": 14,
+        "chars": 800,
+        "error": "",
+        "tokens_per_s": 147.64,
+        "id": "g10"
+      },
+      {
+        "ttft_ms": 710,
+        "total_ms": 2262,
+        "completion_tokens": 279,
+        "prompt_tokens": 17,
+        "chars": 454,
+        "error": "",
+        "tokens_per_s": 123.34,
+        "id": "g11"
+      },
+      {
+        "ttft_ms": 523,
+        "total_ms": 1564,
+        "completion_tokens": 182,
+        "prompt_tokens": 13,
+        "chars": 328,
+        "error": "",
+        "tokens_per_s": 116.37,
+        "id": "g12"
+      }
+    ],
+    "ttft_ms": {
+      "mean": 475.3333333333333,
+      "p50": 466.0,
+      "p95": 668.75
+    },
+    "tokens_per_s_mean": 155.19166666666666
+  },
+  "caveats": [
+    "本报告标签为「本机验证（开发机）」；本机是 RTX 4060 Ti **16GB** 开发机，目标机是智盒 d3000（国产 GPGPU **32GB**），两者不可互推。",
+    "端到端一节的模型是**产品实际调用的那个**（门户「模型提供商」覆盖配置文件）；直连一节的模型来自 `equipment.env` 的 `MODEL_CHAT_*`，两者可能不是同一个模型——读数不可混用。",
+    "本机对话模型**不是**目标机的 Qwen3-30B-A3B-W4A8 本地权重，故首字与吞吐**不能当作目标机性能**。",
+    "P1 判据只对「首字 ≤ 10s」；吞吐无合同上限，仅作趋势与容量参考。",
+    "同机并发未做压测（单用户串行），并发 32 的吞吐须在目标机按报告工况另测。"
+  ],
+  "unverified": [
+    "目标机（智盒 d3000 / 银河麒麟 ARM64）上的首字、吞吐、显存三分账（vLLM + 嵌入 + 重排）——须真机实测。",
+    "并发 32 的吞吐与失败率（《智盒 d3000 性能测试报告》只测对话模型，未测嵌入与重排）。",
+    "嵌入 / 重排在目标机 GPGPU 上的显存占用与耗时（本机重排为 CUDA 构建）。"
+  ],
+  "note": ""
+}

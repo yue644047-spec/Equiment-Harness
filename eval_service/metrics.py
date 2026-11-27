@@ -1,8 +1,14 @@
 """指标计算模块：严格实现统一契约中的 CSI / verdict / badcase 规则。
 
-契约（不得改动）：
-  CSI（有 US）：0.30*US + 0.25*FA + 0.20*KC + 0.15*RE + 0.10*CL
-  CSI（无 US）：(0.25*FA + 0.20*KC + 0.15*RE + 0.10*CL) / 0.70
+契约（docs/01 V2.2，2026-10-09 对齐技术方案 V7.0 表 4）：
+  维度结构：主观 3 项（US 满意度 / UF 有用性 / EX 体验感）
+            + 客观 3 项（FA 事实准确性 / KC 知识完备性 / RE 相关性）
+  维度权重：两个维度各 50%，维度内三项等权
+  SSI（主观指数）= mean(主观维度中「已填」的项)；全缺为空
+  OSI（客观指数）= mean(FA, KC, RE)；三项必须齐全，否则 CSI 不可计算
+  CSI（有主观分）= 0.50*SSI + 0.50*OSI
+  CSI（主观全缺）= OSI
+  csi_mode：with_us / without_us
   verdict：CSI>=4.2 优秀；>=3.5 良好；>=2.8 待改进；<2.8 不合格
   红线：FA<=2 直接不合格；US=dislike 且 CSI>=3.5 时降级为待改进
       装备域安全红线：safety_compliance<=2 直接不合格
@@ -10,10 +16,25 @@
           或 safety_compliance<=2 或 version_currency=1 或 terminology_norm<=2
           或 error_cause 命中装备域归因（安全警示缺失/版本失效/型号适配错误/术语不统一/跨文档冲突）
 
+诊断型指标（只采集与展示，**不进入 CSI 权重**，见 docs/01 §8.11）：
+  clarity 表达清晰度 1-5（原为客观第 4 项，V2.2 起退出权重）
+  retrieval_quality 检索命中质量 0-5，0 表示无检索
+  suggestion_value 建议价值度 1-5
+
 装备域专项维度（不进入 CSI 权重，保持主指数可纵向对比）：
   safety_compliance 0-5，0 表示本条不涉及安全内容
   version_currency  0-5，0 表示本条不涉及版本引用；1 表示引用了已作废版本且未提示
   terminology_norm  1-5
+
+已作废口径（仅供读旧报告，禁止在新代码中使用）：
+  0.30*US + 0.25*FA + 0.20*KC + 0.15*RE + 0.10*CL；无 US 时 /0.70 归一化
+
+文档质量指数（DQI，docs/10 §6）也在本模块：`SEV_WEIGHT` / `MIN_SAMPLES` / `wilson_interval` /
+`weighted_defects` / `defect_density` / `dqi_from_counts`。`doc_score.py` 与产品侧的文档记分卡
+**都 import 这一份**，不许各自实现（ADR-D84「同一指标只有一套算法」）。
+
+日报三条告警线（报告表 78 / docs/01 §14.1）同样在本模块：`ALERT_LINES` / `evaluate_alerts()` /
+`aggregate_alerts()`。阈值 3.5 / 10% / P0=0 只出现一次，报表与产品侧都 import（ADR-D85）。
 """
 
 from __future__ import annotations
@@ -22,24 +43,40 @@ import math
 from datetime import datetime, timedelta
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
-#: CSI 权重（有用户评分时）
+#: 主观维度 3 项（来自用户；缺项为 None，不补默认值、不记 0 分）
+SUBJECTIVE_KEYS: Tuple[str, ...] = ("user_score", "usefulness", "experience")
+
+#: 客观维度 3 项（LLM-as-judge；三项必须齐全，缺任一项 CSI 不可计算）
+OBJECTIVE_KEYS: Tuple[str, ...] = ("factual_accuracy", "knowledge_completeness", "relevance")
+
+#: 诊断型指标：采集与展示，不进入 CSI 权重（docs/01 §8.11）
+DIAGNOSTIC_KEYS: Tuple[str, ...] = ("clarity", "retrieval_quality", "suggestion_value")
+
+#: 维度权重：主观 50% / 客观 50%
+SUBJECTIVE_DIM_WEIGHT = 0.50
+OBJECTIVE_DIM_WEIGHT = 0.50
+
+#: 维度内每项权重（等权）
+ITEM_WEIGHT_IN_DIM = 1.0 / 3.0
+
+#: CSI 权重（主观三项齐全时的等价单权重）——必须与 docs/01 §8.2 与 dsl/02 代码节点一致
 WEIGHTS_WITH_US: Dict[str, float] = {
-    "user_score": 0.30,
-    "factual_accuracy": 0.25,
-    "knowledge_completeness": 0.20,
-    "relevance": 0.15,
-    "clarity": 0.10,
+    "user_score": ITEM_WEIGHT_IN_DIM * SUBJECTIVE_DIM_WEIGHT,
+    "usefulness": ITEM_WEIGHT_IN_DIM * SUBJECTIVE_DIM_WEIGHT,
+    "experience": ITEM_WEIGHT_IN_DIM * SUBJECTIVE_DIM_WEIGHT,
+    "factual_accuracy": ITEM_WEIGHT_IN_DIM * OBJECTIVE_DIM_WEIGHT,
+    "knowledge_completeness": ITEM_WEIGHT_IN_DIM * OBJECTIVE_DIM_WEIGHT,
+    "relevance": ITEM_WEIGHT_IN_DIM * OBJECTIVE_DIM_WEIGHT,
 }
 
-#: 无用户评分时参与归一化的维度权重
+#: 主观维度全部缺项时客观三项对 CSI 的权重（等价于 CSI = OSI = mean(FA, KC, RE)，合计 1.00）
 WEIGHTS_NO_US: Dict[str, float] = {
-    "factual_accuracy": 0.25,
-    "knowledge_completeness": 0.20,
-    "relevance": 0.15,
-    "clarity": 0.10,
+    "factual_accuracy": ITEM_WEIGHT_IN_DIM,
+    "knowledge_completeness": ITEM_WEIGHT_IN_DIM,
+    "relevance": ITEM_WEIGHT_IN_DIM,
 }
 
-#: 无 US 时的权重总和（0.70）
+#: 无主观分时的权重总和（1.00，即客观维度内部的归一化）
 NO_US_TOTAL = round(sum(WEIGHTS_NO_US.values()), 10)
 
 VERDICT_EXCELLENT = "优秀"
@@ -105,55 +142,87 @@ def normalize_user_score(raw: Any) -> Optional[int]:
     return None
 
 
+def ssi_from_scores(
+    user_score: Optional[int],
+    usefulness: Optional[int] = None,
+    experience: Optional[int] = None,
+) -> Optional[float]:
+    """主观指数 SSI = 主观维度中「已填」项的算术平均（docs/01 §8.2）。
+
+    缺项既不计 0 分、也不补 3 分，直接从分子与分母中剔除；三项全缺返回 None。
+
+    :param user_score: 满意度 US（1–5 或 None）
+    :param usefulness: 有用性 UF（1–5 或 None）
+    :param experience: 体验感 EX（1–5 或 None）
+    :return: SSI（保留两位小数）或 None
+    """
+    provided = [float(v) for v in (user_score, usefulness, experience) if v is not None]
+    if not provided:
+        return None
+    return round(sum(provided) / len(provided), 2)
+
+
+def osi_from_scores(
+    factual_accuracy: Optional[int],
+    knowledge_completeness: Optional[int],
+    relevance: Optional[int],
+) -> Optional[float]:
+    """客观指数 OSI = mean(FA, KC, RE)（docs/01 §8.2）。
+
+    客观三项必须齐全，缺任一项返回 None（CSI 因而不可计算）。
+
+    :return: OSI（保留两位小数）或 None
+    """
+    dims = [factual_accuracy, knowledge_completeness, relevance]
+    if any(d is None for d in dims):
+        return None
+    return round(sum(float(d) for d in dims) / len(dims), 2)
+
+
 def csi_from_scores(
     factual_accuracy: Optional[int],
     knowledge_completeness: Optional[int],
     relevance: Optional[int],
-    clarity: Optional[int],
-    user_score: Optional[int],
+    user_score: Optional[int] = None,
+    usefulness: Optional[int] = None,
+    experience: Optional[int] = None,
 ) -> Optional[float]:
     """计算 CSI 综合满意度指数（0-5，保留两位小数）。
 
-    :return: CSI；必需维度缺失时返回 None
+    口径（docs/01 V2.2）：CSI = 0.50*SSI + 0.50*OSI；主观全缺时 CSI = OSI。
+    客观三项缺任一项时返回 None（不可计算），与旧实现「客观必需」一致。
+
+    :return: CSI；客观维度缺失时返回 None
     """
-    dims = [factual_accuracy, knowledge_completeness, relevance, clarity]
-    if any(d is None for d in dims):
+    osi = osi_from_scores(factual_accuracy, knowledge_completeness, relevance)
+    if osi is None:
         return None
-    fa, kc, re_, cl = (float(d) for d in dims)
-    if user_score is not None:
-        value = (
-            WEIGHTS_WITH_US["user_score"] * float(user_score)
-            + WEIGHTS_WITH_US["factual_accuracy"] * fa
-            + WEIGHTS_WITH_US["knowledge_completeness"] * kc
-            + WEIGHTS_WITH_US["relevance"] * re_
-            + WEIGHTS_WITH_US["clarity"] * cl
-        )
-    else:
-        value = (
-            WEIGHTS_NO_US["factual_accuracy"] * fa
-            + WEIGHTS_NO_US["knowledge_completeness"] * kc
-            + WEIGHTS_NO_US["relevance"] * re_
-            + WEIGHTS_NO_US["clarity"] * cl
-        ) / NO_US_TOTAL
-    return round(value, 2)
+    ssi = ssi_from_scores(user_score, usefulness, experience)
+    if ssi is None:
+        return round(osi, 2)
+    return round(SUBJECTIVE_DIM_WEIGHT * ssi + OBJECTIVE_DIM_WEIGHT * osi, 2)
+
+
+def csi_mode_of(
+    user_score: Optional[int],
+    usefulness: Optional[int] = None,
+    experience: Optional[int] = None,
+) -> str:
+    """返回该条记录的指数口径：with_us（有可用主观分）/ without_us（主观全缺）。"""
+    return "with_us" if ssi_from_scores(user_score, usefulness, experience) is not None else "without_us"
 
 
 def llm_quality_score(
     factual_accuracy: Optional[int],
     knowledge_completeness: Optional[int],
     relevance: Optional[int],
-    clarity: Optional[int],
+    clarity: Optional[int] = None,
 ) -> Optional[float]:
-    """仅由 LLM 维度构成的 0-5 质量分（用于与用户评分做相关性分析）。"""
-    if any(d is None for d in (factual_accuracy, knowledge_completeness, relevance, clarity)):
-        return None
-    value = (
-        WEIGHTS_NO_US["factual_accuracy"] * float(factual_accuracy)
-        + WEIGHTS_NO_US["knowledge_completeness"] * float(knowledge_completeness)
-        + WEIGHTS_NO_US["relevance"] * float(relevance)
-        + WEIGHTS_NO_US["clarity"] * float(clarity)
-    ) / NO_US_TOTAL
-    return round(value, 2)
+    """仅由客观维度构成的 0-5 质量分，即客观指数 OSI（用于与用户评分做相关性分析）。
+
+    ``clarity`` 参数保留仅为兼容旧调用点，**不参与计算**（诊断型指标，见 docs/01 §8.11）。
+    """
+    return osi_from_scores(factual_accuracy, knowledge_completeness, relevance)
 
 
 def decide_verdict(
@@ -270,23 +339,35 @@ def derive(
     knowledge_gap: Any,
     user_score_raw: Any,
     *,
+    usefulness: Any = None,
+    experience: Any = None,
     safety_compliance: Optional[int] = 0,
     version_currency: Optional[int] = 0,
     terminology_norm: Optional[int] = 5,
     error_cause: str = "",
 ) -> Dict[str, Any]:
-    """由原始维度分派生 CSI / verdict / badcase。
+    """由原始维度分派生 SSI / OSI / CSI / verdict / badcase（docs/01 V2.2）。
 
-    装备域专项维度为可选关键字参数，缺省时不改变原有行为，
-    保证旧调用点与历史数据的判定结果完全不变。
+    主观维度三项（US/UF/EX）均可选，缺项不补默认值；客观维度三项必需。
+    ``clarity`` 仍接收并透传（诊断型指标，不参与 CSI）。
+    装备域专项维度为可选关键字参数，缺省时不改变原有行为。
 
-    :return: 含 csi / verdict / badcase / user_score 的字典
+    :return: 含 ssi / osi / csi / csi_mode / verdict / badcase / user_score 的字典
     """
     us = normalize_user_score(user_score_raw)
-    csi = csi_from_scores(factual_accuracy, knowledge_completeness, relevance, clarity, us)
+    uf = normalize_user_score(usefulness)
+    ex = normalize_user_score(experience)
+    ssi = ssi_from_scores(us, uf, ex)
+    osi = osi_from_scores(factual_accuracy, knowledge_completeness, relevance)
+    csi = csi_from_scores(factual_accuracy, knowledge_completeness, relevance, us, uf, ex)
     return {
         "user_score": us,
+        "usefulness": uf,
+        "experience": ex,
+        "ssi": ssi,
+        "osi": osi,
         "csi": csi,
+        "csi_mode": csi_mode_of(us, uf, ex),
         "verdict": decide_verdict(
             csi, factual_accuracy, user_score_raw,
             safety_compliance=safety_compliance,
@@ -441,6 +522,9 @@ def aggregate(rows: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
             "count": 0,
             "dimension_means": {},
             "csi": {"mean": None, "median": None, "p50": None, "p90": None, "min": None, "max": None, "std": None},
+            "ssi": {"mean": None, "coverage": None},
+            "osi": {"mean": None, "coverage": None},
+            "csi_mode_distribution": {},
             "verdict_distribution": {},
             "verdict_ratio": {},
             "pass_rate_35": None,
@@ -505,9 +589,15 @@ def aggregate(rows: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
     result.update(
         {
             "dimension_means": {
+                # 客观维度 3 项（进 CSI）
                 "factual_accuracy": mean([v for v in col("factual_accuracy") if v is not None]),
                 "knowledge_completeness": mean([v for v in col("knowledge_completeness") if v is not None]),
                 "relevance": mean([v for v in col("relevance") if v is not None]),
+                # 主观维度 3 项（进 CSI；缺项剔除，不补默认值）
+                "user_score": mean([v for v in col("user_score") if v is not None]),
+                "usefulness": mean([v for v in col("usefulness") if v is not None]),
+                "experience": mean([v for v in col("experience") if v is not None]),
+                # 诊断型指标（不进 CSI，见 docs/01 §8.11）
                 "clarity": mean([v for v in col("clarity") if v is not None]),
                 # RQ 仅在真正发生检索（>0）时参与均值，否则会把「无检索」误算成低分
                 "retrieval_quality": mean([v for v in col("retrieval_quality") if v is not None and v > 0]),
@@ -515,6 +605,15 @@ def aggregate(rows: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
                     sum(1 for v in col("retrieval_quality") if v is not None and v > 0) / n, 4
                 ),
             },
+            "ssi": {
+                "mean": mean([v for v in col("ssi") if v is not None]),
+                "coverage": round(sum(1 for v in col("ssi") if v is not None) / n, 4),
+            },
+            "osi": {
+                "mean": mean([v for v in col("osi") if v is not None]),
+                "coverage": round(sum(1 for v in col("osi") if v is not None) / n, 4),
+            },
+            "csi_mode_distribution": distribution(col("csi_mode")),
             "csi": {
                 "mean": mean(csi_vals),
                 "median": percentile(csi_vals, 50),
@@ -573,6 +672,207 @@ def aggregate(rows: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
         }
     )
     return result
+
+
+# ---------------------------------------------------------------- 文档质量指数（DQI）
+
+
+#: 缺陷严重度权重（docs/10 §6：P0=5 / P1=2 / P2=1）
+#:
+#: 放在本模块而不是 `doc_score.py` 的理由（ADR-D84）：产品侧的文档记分卡也要出 DQI，
+#: 而 `doc_score.py` 依赖 `attribution` / `corpus`（语料索引与归因表），产品 venv 装不动。
+#: 本模块只依赖标准库，两个调用点都能 import —— 同一公式只有一份实现，谁都不许再抄。
+SEV_WEIGHT: Dict[str, int] = {"P0": 5, "P1": 2, "P2": 1}
+
+#: 最小样本量：探针数低于此值不出 DQI、不参与排名（docs/10 §6）
+MIN_SAMPLES = 8
+
+
+def wilson_interval(k: int, n: int, z: float = 1.96) -> Tuple[Optional[float], Optional[float]]:
+    """二项比例的 Wilson 区间（小样本下比正态近似稳健）。
+
+    :param k: 缺陷数
+    :param n: 探针数
+    :return: (下界, 上界)，均为 0~1；n<=0 时返回 (None, None)
+    """
+    if n <= 0:
+        return None, None
+    phat = k / n
+    denom = 1 + z * z / n
+    centre = phat + z * z / (2 * n)
+    margin = z * math.sqrt(phat * (1 - phat) / n + z * z / (4 * n * n))
+    return max(0.0, (centre - margin) / denom), min(1.0, (centre + margin) / denom)
+
+
+def weighted_defects(p0: int = 0, p1: int = 0, p2: int = 0) -> int:
+    """加权缺陷数 = 5×P0 + 2×P1 + 1×P2（DQI 的分子）。"""
+    return (SEV_WEIGHT["P0"] * int(p0 or 0) + SEV_WEIGHT["P1"] * int(p1 or 0)
+            + SEV_WEIGHT["P2"] * int(p2 or 0))
+
+
+def defect_density(p0: int = 0, p1: int = 0, p2: int = 0,
+                   probes: int = 0) -> Optional[float]:
+    """缺陷密度 = 加权缺陷 / 探针数 × 100（每 100 条探针承担的加权缺陷）。
+
+    :return: 密度；探针数为 0 时返回 None（不做除法、不给 0 冒充）
+    """
+    if not probes:
+        return None
+    return round(weighted_defects(p0, p1, p2) / float(probes) * 100, 1)
+
+
+def dqi_from_counts(p0: int = 0, p1: int = 0, p2: int = 0, probes: int = 0,
+                    min_samples: int = MIN_SAMPLES) -> Optional[float]:
+    """文档质量指数 DQI = 100 × (1 − min(1, Σ(权重×缺陷数) / 探针数))。
+
+    **探针 = 引用该资料的已判分问答条数**，不是缺陷数、也不是切片数：
+    用缺陷数当探针会把「零缺陷」直接算成 100 分，用切片数当分母会把扣分稀释到看不见
+    （4000 片的资料错 1 次几乎不扣分，切得越细反而越「安全」）。
+
+    :param p0: P0 缺陷数
+    :param p1: P1 缺陷数
+    :param p2: P2 缺陷数
+    :param probes: 探针数（已判分问答条数）
+    :param min_samples: 样本门槛，低于此值不出结论
+    :return: DQI（0~100，一位小数）；探针不足时返回 None，由界面显示「—」
+    """
+    if probes < int(min_samples):
+        return None
+    weighted = weighted_defects(p0, p1, p2)
+    return round(100 * (1 - min(1.0, weighted / float(probes))), 1)
+
+
+# ---------------------------------------------------------------- 日报告警线（报告表78 / docs/01 §14.1）
+
+
+#: 日报三条告警线。阈值**只在这里出现一次**：`report.py`（报表）与产品侧（`evalstats`）
+#: 都 import 这一份，谁都不许在自己那边再写一个 3.5 / 0.10 / 0（ADR-D85）。
+#:
+#: `path` 是取值路径（相对 `aggregate()` 的返回体），`ratio=True` 表示该指标是**比率**、
+#: 受最小样本量约束；`zero_if_missing=True` 表示「没观察到」就等于 0（不是「没有数据」）。
+ALERT_LINES: Dict[str, Dict[str, Any]] = {
+    "csi_low": {
+        "label": "指数均值低于告警线",
+        "rule": "CSI 均值 < 3.5",
+        "path": ("csi", "mean"),
+        "operator": "<",
+        "threshold": 3.5,
+        "unit": "score",
+        "ratio": True,
+        "zero_if_missing": False,
+        "hint": "低于 3.5 说明整体已跌出「良好」档（docs/01 §14.1 日报表）",
+    },
+    "fail_ratio_high": {
+        "label": "不合格占比超过告警线",
+        "rule": "不合格占比 > 10%",
+        "path": ("verdict_ratio", "不合格"),
+        "operator": ">",
+        "threshold": 0.10,
+        "unit": "ratio",
+        "ratio": True,
+        "zero_if_missing": True,
+        "hint": "四档里「不合格」的占比超过一成（同上）",
+    },
+    "p0_exists": {
+        "label": "出现最高等级问题样本",
+        "rule": "P0 问题样本 > 0 条",
+        "path": ("severity_distribution", "P0"),
+        "operator": ">",
+        "threshold": 0,
+        "unit": "count",
+        "ratio": False,
+        "zero_if_missing": True,
+        "hint": "P0 是计数型红线，1 条也告警（对应 docs/01 §13.3 D2，不受样本门槛限制）",
+    },
+}
+
+
+def _dig(data: Any, path: Sequence[str]) -> Any:
+    """按路径取值，任一层缺失返回 None（不抛、不用默认值掩盖）。"""
+    cur = data
+    for key in path:
+        if not isinstance(cur, dict):
+            return None
+        cur = cur.get(key)
+        if cur is None:
+            return None
+    return cur
+
+
+def evaluate_alerts(
+    agg: Dict[str, Any],
+    min_samples: int = MIN_SAMPLES,
+) -> List[Dict[str, Any]]:
+    """按日报三条告警线判定 `aggregate()` 的结果。
+
+    三条线出自报告表 78：指数均值低于 3.5、不合格占比超过 10%、出现最高级问题样本。
+
+    **比率类受样本门槛约束，计数类不受**：`scored` 少于 `min_samples` 时，CSI 与不合格占比
+    返回 `hit=None` + `insufficient=True`（界面显「样本不足」，**不是绿灯**）——3 条样本算出
+    的 33% 会把「告警」训练成「忽略」。P0 是红线，1 条就告警。
+
+    :param agg: `aggregate()` 的返回体（含 csi / verdict_ratio / severity_distribution / count）
+    :param min_samples: 比率类指标的最小样本量
+    :return: 每条线一个字典：code / label / hit / insufficient / value / threshold /
+             operator / unit / rule / sample / detail / hint
+    """
+    sample = int(agg.get("count") or 0)
+    alerts: List[Dict[str, Any]] = []
+    for code, line in ALERT_LINES.items():
+        raw = _dig(agg, line["path"])
+        value: Optional[float]
+        if raw is None:
+            value = 0.0 if line["zero_if_missing"] else None
+        else:
+            try:
+                value = float(raw)
+            except (TypeError, ValueError):
+                value = None
+
+        insufficient = False
+        hit: Optional[bool]
+        if value is None:
+            insufficient = True
+            hit = None
+        elif line["ratio"] and sample < int(min_samples):
+            insufficient = True
+            hit = None
+        elif line["operator"] == "<":
+            hit = value < float(line["threshold"])
+        else:
+            hit = value > float(line["threshold"])
+
+        if insufficient:
+            detail = f"样本不足（可算样本 {sample} 条 < {int(min_samples)} 条），本条不判定"
+        elif hit is None:  # 理论上到不了，留一条兜底
+            detail = "未判定"
+        else:
+            detail = f"{line['rule']} → {'命中' if hit else '未命中'}"
+
+        alerts.append({
+            "code": code,
+            "label": line["label"],
+            "rule": line["rule"],
+            "hit": hit,
+            "insufficient": insufficient,
+            "value": value,
+            "threshold": line["threshold"],
+            "operator": line["operator"],
+            "unit": line["unit"],
+            "sample": sample,
+            "min_samples": int(min_samples),
+            "detail": detail,
+            "hint": line["hint"],
+        })
+    return alerts
+
+
+def aggregate_alerts(alerts: Sequence[Dict[str, Any]]) -> Dict[str, int]:
+    """汇总告警计数：命中几条、未判定几条（给界面出「3 条中 N 条命中」）。"""
+    hit = sum(1 for a in alerts if a.get("hit") is True)
+    insufficient = sum(1 for a in alerts if a.get("insufficient"))
+    return {"total": len(alerts), "hit": hit, "insufficient": insufficient,
+            "clear": len(alerts) - hit - insufficient}
 
 
 def severity_of(row: Dict[str, Any]) -> Optional[str]:

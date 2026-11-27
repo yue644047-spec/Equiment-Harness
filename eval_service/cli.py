@@ -9,6 +9,11 @@
     badcase     挖掘 badcase 并输出知识补全与提示词优化建议
     attribute   归因前置：判定问题出在资料还是系统，产出文档缺陷清单
     scorecard   生成文档质量记分卡（DQI）与缺陷整改单
+    low-score   低分归因清单（资料缺失 / 内容错误 / 版本过期 / 检索召回失效）
+    probe       生成覆盖探针集（每份资料 ≥8 条，安全/版本类必抽）
+    verify-defect 单缺陷回归：重跑该缺陷关联探针，通过则关闭并计入闭环率
+    feedback    引用资料反馈三问：导入落库 + 输出异议（分歧）复核队列
+    recompute   口径变更后重算历史（用库内原始分重算 CSI/verdict/badcase）
     grounding   生成后可核验性校验（答案里的数值/编号/版本/条款是否被命中片段支撑）
     dashboard   启动文档质量治理看板（Windows 本地版，浏览器访问）
     regression  黄金集回归评测（升级前后对比）
@@ -32,6 +37,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -42,20 +48,45 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from attribution import DEFECT_ACTION, attribute_evaluation, build_defect  # noqa: E402
 from badcase import mine_badcases  # noqa: E402
-from collector import Collector  # noqa: E402
+from closure import (  # noqa: E402
+    LOW_SCORE_CAUSES,
+    LOW_SCORE_OTHER,
+    closure_rate,
+    summarize_low_scores,
+    verify_defect,
+    write_low_score_report,
+    write_verify_outputs,
+)
+from collector import Collector, parse_receipt, resolve_user_score, strip_receipt  # noqa: E402
 from config import BASE_DIR, Config, load_config  # noqa: E402
 from corpus import load_corpus  # noqa: E402
 from dify_client import DifyClient, DifyError  # noqa: E402
 from dashboard import DEFAULT_PORT, run_dashboard  # noqa: E402
 from doc_score import build_scorecard  # noqa: E402
+import gates  # noqa: E402
+from feedback import (  # noqa: E402
+    build_divergence_queue,
+    load_feedback_jsonl,
+    normalize_feedback_row,
+    write_divergence_report,
+)
 from judge import Judge  # noqa: E402
 from kb_build import DEFAULT_SUFFIXES, KbBuilder  # noqa: E402
+from probe import (  # noqa: E402
+    MIN_PROBES_PER_DOC,
+    build_probe_set,
+    check_coverage,
+    load_probe_set,
+    write_probe_set,
+)
 from regression import RegressionRunner  # noqa: E402
 from report import ReportBuilder  # noqa: E402
-from store import Store  # noqa: E402
+from store import Store, dumps  # noqa: E402
 
 DEFAULT_GOLDEN = BASE_DIR / "golden_set.jsonl"
 DEFAULT_BASELINE = "out/baseline.json"
+#: 默认探针集路径（与 cfg.out_dir 一致：eval_service/out/probe_set.jsonl）
+DEFAULT_PROBE_SET = BASE_DIR / "out" / "probe_set.jsonl"
 
 #: 默认语料目录（治理度量用：条款清单与台账现行版本）
 DEFAULT_SAMPLES = BASE_DIR.parent / "samples"
@@ -309,6 +340,237 @@ def cmd_attribute(args: argparse.Namespace) -> int:
         print("[cli] 本期未发现文档侧缺陷（或样本不足）。")
     store.close()
     return 0
+
+
+def cmd_low_score(args: argparse.Namespace) -> int:
+    """低分归因清单：把低分回答按四类口径归类并输出清单。
+
+    四类口径（docs/19 §4 四期工作项⑤）：资料缺失 / 内容错误 / 版本过期 / 检索召回失效；
+    四类之外的系统侧原因（提示词 / 模型 / 幻觉 / 问题歧义）单列为「其他系统侧」，不硬塞进四类。
+    """
+    cfg = load_config(env_file=args.env_file, mock=args.mock)
+    cfg.db_path = resolve_path(args.db) if args.db else cfg.db_path
+    out_dir = resolve_path(args.out) if args.out else cfg.out_dir
+    samples = resolve_path(args.samples) if args.samples else DEFAULT_SAMPLES
+    store = open_store(cfg)
+
+    rows = store.fetch_evaluations(only_badcase=bool(args.only_badcase))
+    # 低分口径：坏例，或 CSI 低于阈值的记录
+    low = [r for r in rows if r.get("badcase") or (r.get("csi") is not None and float(r["csi"]) < float(args.csi_below))]
+    if not low:
+        print("[cli] 没有低分记录（先跑 collect / judge，或放宽 --csi-below）。")
+        store.close()
+        return 0
+
+    corpus = load_corpus(samples)
+    resources_map = store.fetch_resources_map()
+    attributed = [
+        attribute_evaluation(row, resources_map.get(str(row.get("message_id"))), corpus)
+        for row in low
+    ]
+    summary = summarize_low_scores(low, attributed)
+    path = write_low_score_report(summary, Path(out_dir) / "low_score_report.md")
+
+    print(f"[cli] 低分归因完成：{summary['total']} 条（阈值 CSI < {args.csi_below} 或坏例）")
+    print_table(
+        [[cause, summary["counts"].get(cause, 0),
+          "—" if summary["shares"].get(cause) is None else f"{summary['shares'][cause] * 100:.1f}%"]
+         for cause in list(LOW_SCORE_CAUSES) + [LOW_SCORE_OTHER]],
+        ["低分原因", "条数", "占比"],
+    )
+    print(f"[cli] 清单：{path}")
+    store.close()
+    return 0
+
+
+def cmd_probe(args: argparse.Namespace) -> int:
+    """生成覆盖探针集：每份资料 ≥8 条母题，安全类与版本类必抽。"""
+    cfg = load_config(env_file=args.env_file, mock=args.mock)
+    cfg.db_path = resolve_path(args.db) if args.db else cfg.db_path
+    out_dir = resolve_path(args.out) if args.out else cfg.out_dir
+    samples = resolve_path(args.samples) if args.samples else DEFAULT_SAMPLES
+
+    corpus = load_corpus(samples)
+    probes = build_probe_set(samples, corpus=corpus, min_probes=int(args.min_probes))
+    if not probes:
+        print(f"[cli] 未在 {samples} 生成任何探针（目录为空或文档缺少「资料编号」）。")
+        return 2
+    paths = write_probe_set(
+        probes,
+        Path(out_dir) / "probe_set.jsonl",
+        Path(out_dir) / "probe_review.md",
+    )
+    coverage = check_coverage(probes, min_probes=int(args.min_probes))
+
+    store = open_store(cfg) if not args.no_store else None
+    if store is not None:
+        n = store.replace_probes([p.as_dict() for p in probes])
+        print(f"[cli] 已入册探针 {n} 条（保留既有重跑结果）")
+        store.close()
+
+    print(f"[cli] 探针集：{len(probes)} 条（母题 {sum(1 for p in probes if not p.variant_of)} 条）")
+    print_table(
+        [[doc_no, item["version"], item["masters"], item["total"], item["safety"], item["version_probes"]]
+         for doc_no, item in sorted(coverage["docs"].items())],
+        ["资料编号", "版本", "母题", "合计", "安全类", "版本类"],
+    )
+    print(f"[cli] 约束自检：{'通过' if coverage['ok'] else '未通过'}")
+    for problem in coverage["problems"]:
+        print(f"  ⚠️ {problem}")
+    print(f"[cli] 探针集：{paths['jsonl']}")
+    if "review" in paths:
+        print(f"[cli] 人工审核表：{paths['review']}")
+    return 0 if coverage["ok"] else 1
+
+
+def cmd_verify_defect(args: argparse.Namespace) -> int:
+    """单缺陷回归：重跑缺陷关联探针，通过则关闭并计入闭环率（docs/10 §7.2 G3）。"""
+    cfg = load_config(env_file=args.env_file, mock=args.mock)
+    cfg.db_path = resolve_path(args.db) if args.db else cfg.db_path
+    out_dir = resolve_path(args.out) if args.out else cfg.out_dir
+    store = open_store(cfg)
+
+    probes = load_probe_set(resolve_path(args.probes) if args.probes else DEFAULT_PROBE_SET)
+    if not probes:
+        print(f"[cli] 探针集为空：请先运行 `python cli.py probe`（默认输出 out/probe_set.jsonl）。")
+        store.close()
+        return 2
+
+    if args.defect_id and args.defect_id != "all":
+        defect = store.fetch_defect(args.defect_id)
+        defects = [defect] if defect else []
+        if not defects:
+            print(f"[cli] 未找到缺陷：{args.defect_id}")
+            store.close()
+            return 2
+    else:
+        defects = [d for d in store.fetch_defects(blame=args.blame or None)
+                   if str(d.get("status") or "") != "rejected"]
+        if not defects:
+            print("[cli] 没有可回归的缺陷（先跑 attribute 生成缺陷清单）。")
+            store.close()
+            return 0
+
+    score_fn = _build_probe_score_fn(cfg, store)
+    results = []
+    for defect in defects:
+        result = verify_defect(defect, probes, score_fn, limit=int(args.limit))
+        results.append(result)
+        status = "closed" if result.passed else "verifying"
+        store.set_defect_verify(
+            result.defect_id,
+            status,
+            verified_by="、".join(p.probe_id for p in result.probes if p.passed) or result.probes[0].probe_id if result.probes else "",
+            result="通过" if result.passed else "未通过",
+            csi_before=result.csi_before,
+            csi_after=result.csi_after,
+        )
+        for probe in result.probes:
+            store.set_probe_result(probe.probe_id, "通过" if probe.passed else "未通过", probe.after_csi)
+        print(f"[cli] {result.defect_id}（{result.doc_no}）→ {'✅ 已验证关闭' if result.passed else '⏳ 未通过'}"
+              f"  CSI {result.csi_before} → {result.csi_after}")
+
+    paths = write_verify_outputs(results, store.fetch_defects(), out_dir)
+    rate = closure_rate(store.fetch_defects())
+    print_table(
+        [[d["defect_id"], d["doc_no"], d["severity"], d["status"]]
+         for d in store.fetch_defects()],
+        ["缺陷ID", "资料编号", "严重度", "状态"],
+    )
+    print(f"[cli] 闭环率：{rate['closed']} / {rate['total']} = "
+          f"{'—' if rate['rate'] is None else f'{rate['rate'] * 100:.0f}%'}")
+    print(f"[cli] 回归报告：{paths['md']}")
+    print(f"[cli] 明细证据：{paths['csv']}")
+    store.close()
+    return 0
+
+
+def cmd_feedback(args: argparse.Namespace) -> int:
+    """引用资料反馈三问：导入落库 + 输出与 LLM 判定的分歧复核队列。"""
+    cfg = load_config(env_file=args.env_file, mock=args.mock)
+    cfg.db_path = resolve_path(args.db) if args.db else cfg.db_path
+    out_dir = resolve_path(args.out) if args.out else cfg.out_dir
+    store = open_store(cfg)
+
+    imported = 0
+    if args.import_jsonl:
+        raw_items = load_feedback_jsonl(resolve_path(args.import_jsonl))
+        rows = [normalize_feedback_row(item) for item in raw_items]
+        imported = store.upsert_doc_feedbacks(rows)
+        print(f"[cli] 已导入三问反馈 {imported} 条（来源：{args.import_jsonl}）")
+
+    feedbacks = store.fetch_doc_feedbacks()
+    if not feedbacks:
+        print("[cli] 三问反馈为空：门户问答页打分面板提交后会落库，或用 --import-jsonl 导入历史反馈。")
+        store.close()
+        return 0
+
+    queue = build_divergence_queue(feedbacks, store.fetch_evaluations_map())
+    path = write_divergence_report(queue, Path(out_dir) / "divergence_queue.md")
+    print(f"[cli] 三问反馈 {len(feedbacks)} 条，分歧 {queue['total']} 条"
+          f"（未匹配到评价记录 {queue['unmatched']} 条）")
+    print_table([[label, count] for label, count in queue["counts"].items()], ["分歧类型", "条数"])
+    for item in queue["items"][:10]:
+        print(f"  [{item['priority']}] {item['question_label']}：用户={item['user_claim']}"
+              f" / LLM={item['llm_judgment']}（{item['divergence']}）")
+    print(f"[cli] 复核队列：{path}")
+    store.close()
+    return 0
+
+
+def cmd_recompute(args: argparse.Namespace) -> int:
+    """口径变更后重算历史：用库内已落库的原始分重算 SSI/OSI/CSI/verdict/badcase。"""
+    cfg = load_config(env_file=args.env_file, mock=args.mock)
+    cfg.db_path = resolve_path(args.db) if args.db else cfg.db_path
+    store = open_store(cfg)
+    run_id = store.start_run("recompute", {"only_stale": bool(args.only_stale)})
+    stats = store.recompute_derived(only_stale=bool(args.only_stale))
+    store.finish_run(run_id, "success", stats)
+    print(f"[recompute] 扫描 {stats['scanned']} 条，重算 {stats['updated']} 条，"
+          f"结论变化 {stats['changed']} 条（口径：docs/01 V2.2）")
+    if stats["samples"]:
+        print_table(
+            [[s["message_id"], s["before_csi"], s["after_csi"], s["before_verdict"],
+              s["after_verdict"], s["before_badcase"], s["after_badcase"]] for s in stats["samples"]],
+            ["消息", "旧CSI", "新CSI", "旧判定", "新判定", "旧坏例", "新坏例"],
+        )
+    store.close()
+    return 0
+
+
+def _build_probe_score_fn(cfg: Config, store: Store):
+    """构造 verify-defect 用的评分函数：(question, variant) -> 评分行。
+
+    variant 取 baseline（整改前）/ current（整改后）：mock 模式由 fixtures 提供两套答案，
+    live 模式则两次都打真实问答链（此时 baseline 仅表示「同一配置的历史基线」，
+    真正的整改前证据应以缺陷记录里的 evidence 为准）。
+    """
+    chat_client = DifyClient.from_config(cfg, "app")
+    eval_client = DifyClient.from_config(cfg, "eval")
+    judge = Judge(eval_client, store, cfg, concurrency=1, verbose=False)
+
+    def score(question: str, variant: str = "current") -> Dict[str, Any]:
+        inputs: Dict[str, Any] = {}
+        if chat_client.is_mock:
+            inputs["mock_variant"] = variant
+        resp = chat_client.chat_messages(question, inputs=inputs, user="verify-defect")
+        raw_answer = resp.get("answer") or ""
+        receipt_score, receipt_suggestion = parse_receipt(raw_answer)
+        message = {
+            "id": f"vd-{abs(hash((question, variant))) % (10 ** 10)}",
+            "conversation_id": resp.get("conversation_id") or "verify-defect",
+            "query": question,
+            "answer": strip_receipt(raw_answer),
+            "retriever_resources_json": dumps(resp.get("retriever_resources") or []),
+            "receipt_score": receipt_score,
+            "receipt_suggestion": receipt_suggestion,
+            "user_score_raw": resolve_user_score(None, None, receipt_score),
+        }
+        scored = judge.score_one(message)
+        scored["answer"] = message["answer"]
+        return scored
+
+    return score
 
 
 def cmd_grounding(args: argparse.Namespace) -> int:
@@ -573,6 +835,124 @@ def run_demo(out_dir: Optional[str] = None, db_path: Optional[str] = None, quiet
     return 0
 
 
+def cmd_gates(args: argparse.Namespace) -> int:
+    """发布卡点：七条卡点判定（V8.3 3.13.4 表 84 前原文，ADR-D86）。
+
+    证据来源分四路，缺哪一路就报「证据不足」并阻断，不做兜底通过：
+
+    - 黄金集回归：`--run-regression` 现场跑，否则读 `out/regression_items.json`（最近一次产物）
+    - 语料门禁：读 `out/corpus.json`（`check_corpus.py --strict --json` 的产物）
+    - 装备域三项 + 缺口率：直接查评测库 `evaluations`
+    - 人工抽样：`--manual-sample / --manual-conclusion / --reviewer`
+
+    :return: 0 = 可以发布；1 = 阻断（含证据不足）
+    """
+    cfg = load_config(env_file=args.env_file, mock=args.mock)
+    eval_db = resolve_path(args.db) if args.db else cfg.db_path
+    out_dir = resolve_path(args.out) if args.out else cfg.out_dir
+
+    # 1) 黄金集回归
+    golden: Dict[str, Any] = {}
+    items_path = (resolve_path(args.regression_items) if args.regression_items
+                  else out_dir / "regression_items.json")
+    baseline_path = (resolve_path(args.baseline) if args.baseline
+                     else out_dir / "baseline.json")
+    baseline_p0: Optional[List[str]] = None
+    if baseline_path.exists():
+        try:
+            base_payload = json.loads(baseline_path.read_text(encoding="utf-8"))
+            # 只有基线里真的记了 p0_ids 才算「知道基线有哪些 P0」；老格式（不含分级）
+            # 保持 None，让卡点按「全部 P0 算新增」处理并在 detail 里说明。
+            if "p0_ids" in base_payload:
+                baseline_p0 = list(base_payload.get("p0_ids") or [])
+        except ValueError:
+            baseline_p0 = None
+    if args.run_regression:
+        store = open_store(cfg)
+        try:
+            golden_path = resolve_path(args.golden) if args.golden else DEFAULT_GOLDEN
+            result = RegressionRunner(cfg, store, out_dir, concurrency=args.concurrency).run(
+                golden_path, baseline_path, save_baseline=False)
+        finally:
+            store.close()
+        golden = gates.facts_from_regression(list(result["current"].values()), baseline_p0)
+        golden["errors"] = list(result["stats"].get("errors") or [])
+        golden["source"] = f"现场回归 {golden_path}"
+    elif items_path.exists():
+        try:
+            payload = json.loads(items_path.read_text(encoding="utf-8"))
+        except ValueError:
+            payload = {}
+        golden = gates.facts_from_regression(payload.get("items") or [], baseline_p0)
+        golden["source"] = str(items_path)
+        golden["generated_at"] = payload.get("generated_at")
+        golden["mode"] = payload.get("mode")
+
+    # 2) 语料门禁
+    corpus: Dict[str, Any] = {}
+    corpus_path = (resolve_path(args.corpus_json) if args.corpus_json
+                   else out_dir / "corpus.json")
+    if corpus_path.exists():
+        try:
+            corpus = gates.facts_from_corpus_json(json.loads(corpus_path.read_text(encoding="utf-8")))
+            corpus["source"] = str(corpus_path)
+        except ValueError:
+            corpus = {}
+
+    # 3) 人工抽样签核（报告要求「人工确认」，系统不代劳）
+    manual: Dict[str, Any] = {}
+    if args.manual_sample:
+        manual = {
+            "sample_size": int(args.manual_sample),
+            "conclusion": args.manual_conclusion or "",
+            "reviewer": args.reviewer or "",
+            "reviewed_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        }
+
+    facts = gates.collect_facts(eval_db, golden=golden, corpus=corpus, manual=manual,
+                                baseline_gap=args.baseline_gap)
+    results = gates.evaluate_gates(facts)
+    agg = gates.aggregate_gates(results)
+
+    print("[cli] 发布卡点（七条全部满足才允许上线）：")
+    print("")
+    for line in gates.render_markdown(results, agg):
+        print(line)
+    print("")
+    # 表格只放判据与实测，未通过的原因与建议单独列——运营看的是这一段
+    blocked = [r for r in results if r["blocked"]]
+    if blocked:
+        print("未通过项：")
+        for r in blocked:
+            mark = "不通过" if r["verdict"] == "fail" else "证据不足"
+            line = f"  [{mark}] {r['label']}：{r['detail']}"
+            if r.get("hint"):
+                line += f"｜{r['hint']}"
+            print(line)
+        print("")
+    if golden.get("source"):
+        print(f"  回归证据：{golden['source']}")
+    if corpus.get("source"):
+        print(f"  语料证据：{corpus['source']}")
+    print(f"  评测库  ：{eval_db}（三域与缺口率）")
+
+    run_id = None
+    if args.store:
+        run_id = gates.store_gate_run(eval_db, facts, results, agg, manual=manual,
+                                      notes="cli gates" + (" --run-regression" if args.run_regression else ""))
+        print(f"  快照    ：{run_id}")
+
+    if args.json:
+        out_path = resolve_path(args.json)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps({"facts": facts, "results": list(results),
+                                        "summary": agg, "run_id": run_id},
+                                       ensure_ascii=False, indent=2), encoding="utf-8")
+        print(f"  JSON    ：{out_path}")
+
+    return 0 if not agg["blocked"] else 1
+
+
 # ---------------------------------------------------------------- 参数解析
 
 
@@ -633,6 +1013,27 @@ def build_parser() -> argparse.ArgumentParser:
     p_reg.add_argument("--out", default=None, help="输出目录（默认 eval_service/out/）")
     p_reg.set_defaults(func=cmd_regression)
 
+    p_gates = sub.add_parser("gates", parents=[common],
+                             help="发布卡点：七条卡点判定与阻断（ADR-D86）")
+    p_gates.add_argument("--out", default=None, help="产物目录（默认 eval_service/out/）")
+    p_gates.add_argument("--golden", default=None, help="黄金集路径（--run-regression 时用）")
+    p_gates.add_argument("--baseline", default=None, help="baseline JSON（取基线 P0 集合）")
+    p_gates.add_argument("--regression-items", default=None,
+                         help="回归逐条结果 JSON（默认 <out>/regression_items.json）")
+    p_gates.add_argument("--corpus-json", default=None,
+                         help="语料门禁 JSON（默认 <out>/corpus.json）")
+    p_gates.add_argument("--run-regression", action="store_true",
+                         help="现场跑一次黄金集回归（要调 LLM，慢）")
+    p_gates.add_argument("--concurrency", type=int, default=4, help="回归并发数（默认 4）")
+    p_gates.add_argument("--baseline-gap", type=float, default=None,
+                         help="上一批次知识缺口率（0~1）；不给则从上次快照继承")
+    p_gates.add_argument("--manual-sample", type=int, default=0, help="人工抽样条数（报告要求 10~15）")
+    p_gates.add_argument("--manual-conclusion", default="", help="人工确认结论（pass / fail）")
+    p_gates.add_argument("--reviewer", default="", help="签核人")
+    p_gates.add_argument("--store", action="store_true", help="把本次评估落 release_gate_runs 快照")
+    p_gates.add_argument("--json", default=None, help="把本次评估写成 JSON")
+    p_gates.set_defaults(func=cmd_gates)
+
     p_kb = sub.add_parser("kb-build", parents=[common], help="本地文档批量建知识库")
     p_kb.add_argument("--source", required=True, help="本地目录或文件（支持 .md/.markdown/.txt）")
     p_kb.add_argument("--dataset-id", default=None, help="目标知识库 ID（不填需配合 --create-dataset）")
@@ -670,6 +1071,44 @@ def build_parser() -> argparse.ArgumentParser:
     p_demo.add_argument("--out", default=None, help="产物目录（默认 eval_service/out/）")
     p_demo.add_argument("--quiet", action="store_true", help="精简输出")
     p_demo.set_defaults(func=cmd_demo)
+
+    p_low = sub.add_parser("low-score", parents=[common],
+                           help="低分归因清单（资料缺失 / 内容错误 / 版本过期 / 检索召回失效）")
+    p_low.add_argument("--samples", default=None, help="语料目录（默认项目 samples/）")
+    p_low.add_argument("--only-badcase", action="store_true", help="只统计坏例（默认坏例 + CSI 低于阈值）")
+    p_low.add_argument("--csi-below", type=float, default=3.0, help="低分阈值（默认 3.0）")
+    p_low.add_argument("--out", default=None, help="输出目录（默认 eval_service/out/）")
+    p_low.set_defaults(func=cmd_low_score)
+
+    p_probe = sub.add_parser("probe", parents=[common],
+                             help="生成覆盖探针集（每份资料 ≥8 条，安全/版本类必抽）")
+    p_probe.add_argument("--samples", default=None, help="语料目录（默认项目 samples/）")
+    p_probe.add_argument("--min-probes", type=int, default=MIN_PROBES_PER_DOC,
+                         help=f"每份资料最少母题数（默认 {MIN_PROBES_PER_DOC}）")
+    p_probe.add_argument("--out", default=None, help="输出目录（默认 eval_service/out/）")
+    p_probe.add_argument("--no-store", action="store_true", help="只出文件，不入库")
+    p_probe.set_defaults(func=cmd_probe)
+
+    p_verify = sub.add_parser("verify-defect", parents=[common],
+                              help="单缺陷回归：重跑关联探针，通过则关闭并计入闭环率")
+    p_verify.add_argument("--defect-id", default="all", help="缺陷 ID（默认 all：回归全部未驳回缺陷）")
+    p_verify.add_argument("--blame", default="", choices=["", "doc", "corpus", "system"],
+                          help="只回归某类归因对象（默认全部）")
+    p_verify.add_argument("--probes", default=None, help="探针集 JSONL（默认 out/probe_set.jsonl）")
+    p_verify.add_argument("--limit", type=int, default=3, help="每个缺陷最多重跑几条探针（默认 3）")
+    p_verify.add_argument("--out", default=None, help="输出目录（默认 eval_service/out/）")
+    p_verify.set_defaults(func=cmd_verify_defect)
+
+    p_fb = sub.add_parser("feedback", parents=[common],
+                          help="引用资料反馈三问：导入落库 + 输出与 LLM 判定的分歧复核队列")
+    p_fb.add_argument("--import-jsonl", default=None, help="门户导出的三问反馈 JSONL 路径")
+    p_fb.add_argument("--out", default=None, help="输出目录（默认 eval_service/out/）")
+    p_fb.set_defaults(func=cmd_feedback)
+
+    p_rec = sub.add_parser("recompute", parents=[common],
+                           help="口径变更后重算历史（用库内原始分重算 CSI/verdict/badcase）")
+    p_rec.add_argument("--only-stale", action="store_true", help="只重算尚未按新口径落库（csi_mode 为空）的行")
+    p_rec.set_defaults(func=cmd_recompute)
 
     return parser
 

@@ -658,6 +658,8 @@ def main(argv: List[str]) -> int:
     parser.add_argument("--strict", action="store_true", help="把参数一致性告警也计为失败")
     parser.add_argument("--ref", default=None, help="基准目录：启用「资料规范符合性检查」模式（对基准做自洽性体检）")
     parser.add_argument("--target", default=None, help="目标文件：与 --ref 同用时，对目标文档输出违规清单")
+    parser.add_argument("--json", default=None,
+                        help="把统计与逐条明细写成 JSON（发布卡点 gates 读这个，免去解析 stdout）")
     args = parser.parse_args(argv[1:])
 
     if args.ref:
@@ -698,6 +700,7 @@ def main(argv: List[str]) -> int:
     total_errors = 0
     total_warnings = 0
     total_clauses = 0
+    records: List[Dict] = []
     for path in files:
         rep = Report(path)
         rep.header = parse_header(texts[path])
@@ -716,6 +719,15 @@ def main(argv: List[str]) -> int:
             print(f"  [WARN ] {msg}")
         total_errors += len(rep.errors)
         total_warnings += len(rep.warnings)
+        records.append({
+            "file": path.name,
+            "doc_no": rep.header.get("资料编号", ""),
+            "doc_version": rep.header.get("版本号", ""),
+            "status": status,
+            "clauses": rep.clauses,
+            "errors": list(rep.errors),
+            "warnings": list(rep.warnings),
+        })
 
     # 唯一现行版本检查
     by_no: Dict[str, List[Dict[str, str]]] = {}
@@ -724,8 +736,11 @@ def main(argv: List[str]) -> int:
     for doc_no, rows in sorted(by_no.items()):
         current = [r for r in rows if "现行" in r["status"]]
         if len(current) > 1:
-            print(f"  [ERROR] 资料编号 {doc_no} 存在 {len(current)} 个现行有效版本，必须唯一")
+            msg = f"资料编号 {doc_no} 存在 {len(current)} 个现行有效版本，必须唯一"
+            print(f"  [ERROR] {msg}")
             total_errors += 1
+            records.append({"file": "", "doc_no": doc_no, "status": "FAIL",
+                            "clauses": 0, "errors": [msg], "warnings": []})
 
     print("\n" + "=" * 74)
     print(
@@ -738,6 +753,30 @@ def main(argv: List[str]) -> int:
         print("结论：错误为 0，但存在告警（--strict 下判失败）。")
     else:
         print("结论：语料规范性、编号版本一致性与作废值隔离全部通过。")
+
+    if args.json:
+        import json as _json
+        bad_files = [r["file"] for r in records if r.get("errors") and r.get("file")]
+        payload = {
+            "generated_at": __import__("datetime").datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "dir": str(corpus_dir),
+            "files": len(files),
+            "clauses": total_clauses,
+            "errors": total_errors,
+            "warnings": total_warnings,
+            "strict": bool(args.strict),
+            "verdict": "pass" if not (total_errors or (args.strict and total_warnings)) else "fail",
+            "detail": (f"{len(bad_files)} 份资料有错误：{'、'.join(bad_files[:3])}" if bad_files
+                       else (f"{total_warnings} 条告警待人工确认" if total_warnings else "")),
+            "items": records,
+        }
+        out_path = Path(args.json)
+        if not out_path.is_absolute():
+            out_path = ROOT / out_path
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(_json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(f"JSON：{out_path}")
+
     return 1 if (total_errors or (args.strict and total_warnings)) else 0
 
 

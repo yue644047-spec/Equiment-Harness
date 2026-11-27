@@ -4,6 +4,17 @@ r"""知识引擎内核自检：用 RAGFlow 源码真实解析一份交付文档�
 """
 from __future__ import annotations
 
+# 启动期环境修正：本机 NO_PROXY 里的 IPv6 回环写法会让 httpx 初始化即崩，
+# 必须在任何网络库之前 import。详见 platform/envfix.py。
+import os as _os
+import sys as _sys
+
+for _p in (_os.path.dirname(_os.path.abspath(__file__)),
+           _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))):
+    if _p not in _sys.path:
+        _sys.path.insert(0, _p)
+import envfix  # noqa: E402,F401
+
 import json
 import os
 import subprocess

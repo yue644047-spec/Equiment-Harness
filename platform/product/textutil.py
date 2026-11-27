@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import html
 import re
+from typing import List
 
 _TABLE_RE = re.compile(r"<table[^>]*>(.*?)</table>", re.IGNORECASE | re.DOTALL)
 _CAPTION_RE = re.compile(r"<caption[^>]*>(.*?)</caption>", re.IGNORECASE | re.DOTALL)
@@ -64,3 +65,32 @@ def normalize_for_prompt(content: str, limit: int = 1500) -> str:
 
 def looks_like_table(content: str) -> bool:
     return bool(content) and "<table" in content.lower()
+
+
+def terms(text: str) -> List[str]:
+    """词项切分：优先用内核分词结果（已带空格），否则退化为字符二元组。
+
+    **这是全仓唯一的词项切分实现**（D91）：检索打分（`retriever`）与检索索引的
+    预建词项集合（`store.retrieval_index`）都调它，两边口径必须同一份代码——
+    否则「索引里存的词」与「问句切的词」不是一套，词项得分会整体漂移。
+    """
+    if not text:
+        return []
+    if " " in text and not any("\u4e00" <= ch <= "\u9fff" and " " in text for ch in ""):
+        words = [word for word in text.split() if word]
+        if words and all(len(word) <= 24 for word in words[:50]):
+            return words
+    out: List[str] = []
+    buffer = ""
+    for char in text:
+        if "\u4e00" <= char <= "\u9fff":
+            buffer += char
+        else:
+            if buffer:
+                out.extend(buffer[i:i + 2] for i in range(max(1, len(buffer) - 1)))
+                buffer = ""
+            if char.isalnum():
+                out.append(char.lower())
+    if buffer:
+        out.extend(buffer[i:i + 2] for i in range(max(1, len(buffer) - 1)))
+    return out

@@ -65,6 +65,10 @@
   三个角色——对话 / 嵌入 / **重排**；嵌入走本机 Ollama（`bge-m3`），重排走本机独立服务
   `rerank_server.py`（`bge-reranker-v2-m3`，OpenAI 兼容 `/v1/rerank`），二者都按
   「base_url + 模型名」接入，门户「模型接入配置」页可随时改（docs/16 D53）。
+* **切换只改配置（v2.0 二期）**：三类模型统一由 `equipment.env` 的
+  `MODEL_CHAT_BASE_URL` / `MODEL_EMBEDDING_BASE_URL` / `MODEL_RERANK_BASE_URL`（+ 模型名）解析，
+  代码里**只有 `product/embedder.py` 的 `ModelGateway` 一个出口**；把 url 指到任一 OpenAI 兼容端点
+  即可整体切换，不改代码。出站目标也有白名单守着：**除三个模型端点外只允许本机回环**。
 
 ## 四、目录
 
@@ -88,6 +92,13 @@
 ```powershell
 & "D:\llm-stack\src\portal\bff\.venv\Scripts\python.exe" platform\product\selftest.py
 # 覆盖：登录/健康/模型连通/建库/上传解析/切片/检索/图谱/问答/标注/导出/缺陷联动/编排/显存/设置
+```
+
+**模型接口本地化自检（v2.0 二期，不依赖真实模型权重）**：
+
+```powershell
+# 四节：角色就位 / 出站白名单 / 配置逐键对齐 / 只改配置即可切换 + 断网无外呼
+& "D:\llm-stack\src\portal\bff\.venv\Scripts\python.exe" tools\check_model_offline.py
 ```
 
 实测基线（本机 16GB 显卡）：真实 docx 427KB → **176 切片 / 31.2s**（含向量化）；

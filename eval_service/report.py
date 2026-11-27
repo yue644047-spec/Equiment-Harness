@@ -6,6 +6,9 @@
   * xlsx：安装 openpyxl 时额外产出，否则回退 CSV 并打印提示。
 
 支持 --period day/week/month/all 过滤（依据消息 created_at）。
+
+日报按报告表 78 给三条告警线（CSI 均值 < 3.5、不合格占比 > 10%、出现 P0 问题样本），
+阈值与判定逻辑在 `metrics.ALERT_LINES` / `metrics.evaluate_alerts()`，本模块只负责出表（ADR-D85）。
 """
 
 from __future__ import annotations
@@ -75,6 +78,35 @@ def _bar(ratio: Optional[float], width: int = 24) -> str:
     return "█" * filled + "░" * (width - filled)
 
 
+def _alert_value(value: Optional[float], unit: str) -> str:
+    """按告警线的单位格式化当前值（score / ratio / count）。"""
+    if value is None:
+        return "—"
+    if unit == "ratio":
+        return _pct(value)
+    if unit == "count":
+        return f"{int(round(value))} 条"
+    return _fmt(value)
+
+
+def _alert_verdict(alert: Dict[str, Any]) -> str:
+    """告警结论：命中 / 未命中 / 样本不足（三态，不能只有红绿两态）。"""
+    if alert.get("insufficient"):
+        return "样本不足"
+    if alert.get("hit") is True:
+        return "**命中**"
+    if alert.get("hit") is False:
+        return "未命中"
+    return "未判定"
+
+
+def _alert_note(alert: Dict[str, Any]) -> str:
+    """告警的判定依据：阈值 + 样本门槛 + 口径说明。"""
+    if alert.get("insufficient"):
+        return f"可算样本 {alert.get('sample')} 条 < {alert.get('min_samples')} 条，不判定（不是绿灯）"
+    return str(alert.get("hint") or "")
+
+
 class ReportBuilder:
     """报表生成器。"""
 
@@ -123,6 +155,24 @@ class ReportBuilder:
         add(f"| LLM 质量分均值 | {_fmt(agg['llm_quality_mean'])} | 归一化后的四维加权分 |")
         corr = agg["correlation"]
         add(f"| 相关性（Pearson / Spearman） | {_fmt(corr['pearson'], 3)} / {_fmt(corr['spearman'], 3)} | n={corr['n']}，衡量 LLM 与用户判断的一致性 |")
+        add("")
+
+        # 日报告警线（报告表 78）：三条线的阈值与判定都在 metrics.ALERT_LINES，这里只出表
+        alerts = metrics.evaluate_alerts(agg)
+        counts = metrics.aggregate_alerts(alerts)
+        add("### 日报告警线（报告表 78）")
+        add("")
+        add(f"> 3 条告警线：**命中 {counts['hit']} 条** · 正常 {counts['clear']} 条 · 样本不足 {counts['insufficient']} 条")
+        add("")
+        add("| 告警线 | 当前值 | 阈值 | 结论 | 说明 |")
+        add("| --- | --- | --- | --- | --- |")
+        for alert in alerts:
+            add(f"| {alert['label']} | {_alert_value(alert['value'], alert['unit'])} | {alert['rule']} "
+                f"| {_alert_verdict(alert)} | {_alert_note(alert)} |")
+        add("")
+        add("> 口径：比率类指标（CSI 均值、不合格占比）在可算样本少于 "
+            f"{metrics.MIN_SAMPLES} 条时不判定，界面显示「样本不足」而不是绿灯；"
+            "P0 是计数型红线，1 条也告警。判定算法唯一来源 `eval_service/metrics.py`（ADR-D85）。")
         add("")
 
         add("## 二、维度均值")
@@ -343,6 +393,34 @@ class ReportBuilder:
             for k, v in cards
         )
 
+        # 日报告警线（报告表 78）：结论三态，样本不足不许显示成绿灯
+        alerts = metrics.evaluate_alerts(agg)
+        alert_counts = metrics.aggregate_alerts(alerts)
+
+        def tag(alert: Dict[str, Any]) -> str:
+            if alert.get("insufficient"):
+                return '<span class="tag muted">样本不足</span>'
+            if alert.get("hit") is True:
+                return '<span class="tag warn">命中</span>'
+            return '<span class="tag ok">未命中</span>'
+
+        alert_rows = "".join(
+            "<tr class=\"{cls}\"><td>{label}</td><td class=\"n\">{value}</td><td class=\"mono\">{rule}</td>"
+            "<td>{tag}</td><td class=\"small\">{note}</td></tr>".format(
+                cls="bad" if a.get("hit") is True else "",
+                label=esc(a["label"]),
+                value=esc(_alert_value(a["value"], a["unit"])),
+                rule=esc(a["rule"]),
+                tag=tag(a),
+                note=esc(_alert_note(a)),
+            )
+            for a in alerts
+        )
+        alert_summary = (
+            f"3 条告警线：命中 {alert_counts['hit']} 条 · 正常 {alert_counts['clear']} 条 · "
+            f"样本不足 {alert_counts['insufficient']} 条"
+        )
+
         template = """<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -377,6 +455,10 @@ class ReportBuilder:
   .muted { color:var(--muted); }
   footer { margin-top:26px; color:var(--muted); font-size:12px; }
   .grid2 { display:grid; grid-template-columns:repeat(auto-fit,minmax(320px,1fr)); gap:16px; }
+  .tag { display:inline-block; padding:1px 8px; border-radius:10px; font-size:12px; white-space:nowrap; }
+  .tag.warn { background:#fee2e2; color:#b91c1c; font-weight:600; }
+  .tag.ok { background:#e7f5ec; color:#15803d; }
+  .tag.muted { background:#f1f3f7; color:#6b7280; }
 </style>
 </head>
 <body>
@@ -385,6 +467,13 @@ class ReportBuilder:
 
 <h2>一、总体指标</h2>
 <div class="cards">__CARDS__</div>
+
+<h3>日报告警线（报告表 78）</h3>
+<p class="muted">__ALERT_SUMMARY__；比率类指标在可算样本少于 __MIN_SAMPLES__ 条时不判定。</p>
+<table>
+<thead><tr><th>告警线</th><th>当前值</th><th>阈值</th><th>结论</th><th>说明</th></tr></thead>
+<tbody>__ALERT_ROWS__</tbody>
+</table>
 
 <h2>二、维度均值（满分 5）</h2>
 <table>
@@ -417,7 +506,8 @@ class ReportBuilder:
 判定规则：CSI&gt;=4.2 优秀；&gt;=3.5 良好；&gt;=2.8 待改进；&lt;2.8 不合格。红线：FA&lt;=2 直接不合格；US=dislike 且 CSI&gt;=3.5 降级为待改进。<br>
 装备域红线：安全合规性 SC&lt;=2 直接不合格（遗漏安全前置条件或禁止事项）；版本时效性 VC=1（引用作废版本）最多判待改进。<br>
 专项维度取值 0 表示「本条不涉及」（RQ 无检索 / SC 不涉及安全内容 / VC 不涉及版本引用），不参与均值计算。<br>
-badcase 规则：CSI&lt;3.0 或 FA&lt;=2 或 US=dislike 或（knowledge_gap 且 KC&lt;=2）或 SC&lt;=2 或 VC=1 或 TN&lt;=2 或命中装备域归因。
+badcase 规则：CSI&lt;3.0 或 FA&lt;=2 或 US=dislike 或（knowledge_gap 且 KC&lt;=2）或 SC&lt;=2 或 VC=1 或 TN&lt;=2 或命中装备域归因。<br>
+告警线（报告表 78）：CSI 均值 &lt; 3.5、不合格占比 &gt; 10%、出现 P0 问题样本。比率类指标在可算样本少于 __MIN_SAMPLES__ 条时标「样本不足」而不判定；P0 为计数型红线，1 条也告警。
 </footer>
 </body>
 </html>
@@ -428,6 +518,9 @@ badcase 规则：CSI&lt;3.0 或 FA&lt;=2 或 US=dislike 或（knowledge_gap 且 
             "__PERIOD__": esc(period or "all（全部）"),
             "__COUNT__": str(agg["count"]),
             "__CARDS__": card_html,
+            "__ALERT_SUMMARY__": esc(alert_summary),
+            "__MIN_SAMPLES__": str(metrics.MIN_SAMPLES),
+            "__ALERT_ROWS__": alert_rows,
             "__DIM_ROWS__": dim_rows,
             "__RQ_COV__": _pct(agg["dimension_means"].get("retrieval_quality_coverage")),
             "__VERDICT_ROWS__": verdict_rows,

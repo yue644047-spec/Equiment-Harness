@@ -7,7 +7,7 @@
 4. 缺失凭据时给出可操作的中文提示，而不是抛裸异常。
 
 凭据键（共四个）：
-    DIFY_BASE_URL        Dify 部署地址，例如 https://cloud.dify.ai
+    DIFY_BASE_URL        Dify 部署地址，例如 http://127.0.0.1:5001
     DIFY_APP_API_KEY     问答应用（Chatflow）的 Service API Key，形如 app-xxx
     DIFY_EVAL_API_KEY    评价工作流应用的 Service API Key，形如 app-xxx
     DIFY_KB_API_KEY      知识库 API Key，形如 dataset-xxx（可选）
@@ -109,7 +109,9 @@ def mask_secret(value: str, keep_head: int = 6, keep_tail: int = 4) -> str:
 class Config:
     """运行时配置聚合对象。"""
 
-    base_url: str = "https://cloud.dify.ai"
+    # 默认值为**本机地址**：未配置时宁可明确连不上，也不悄悄往公网发请求
+    # （v2.0 二期「断网后除模型外无外呼」，见 docs/16 ADR-D64）。
+    base_url: str = "http://127.0.0.1:5001"
     app_api_key: str = ""
     eval_api_key: str = ""
     kb_api_key: str = ""
@@ -267,7 +269,7 @@ def load_config(
         return file_values.get(key, default).strip()
 
     cfg = Config(
-        base_url=pick(ENV_BASE_URL, "https://cloud.dify.ai") or "https://cloud.dify.ai",
+        base_url=pick(ENV_BASE_URL, "http://127.0.0.1:5001") or "http://127.0.0.1:5001",
         app_api_key=pick(ENV_APP_API_KEY),
         eval_api_key=pick(ENV_EVAL_API_KEY),
         kb_api_key=pick(ENV_KB_API_KEY),

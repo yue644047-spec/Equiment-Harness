@@ -1,0 +1,31 @@
+# 依赖清单 · 角色：product
+# 来源解释器：D:\llm-stack\src\portal\bff\.venv\Scripts\python.exe
+# Python 版本：3.12.13
+# 导出时间：2026-10-06 01:08:01
+# 包总数：21（其中含平台相关二进制扩展 3 个）
+#
+# 标记 [native] 的包内含 .so/.pyd/.dll —— aarch64 目标机必须换用或重建对应 wheel，
+#   不能在构建机上直接搬运；无标记的是纯 Python 包，可跨平台复用。
+# 用途：智盒 D3000（飞腾腾锐 D3000 / 银河麒麟 ARM64）离线依赖树重建依据，见 docs/08 §12。
+
+annotated-doc==0.0.5
+annotated-types==0.8.0
+anyio==4.15.1
+certifi==2026.7.22
+click==8.5.0
+fastapi==0.141.1
+h11==0.16.0
+httpcore==1.0.9
+httpx==0.28.1
+idna==3.20
+itsdangerous==2.2.0
+numpy==2.5.3  [native]
+pycryptodome==3.23.0  [native]
+pydantic==2.13.5
+pydantic_core==2.46.5  [native]
+PyMySQL==1.2.3
+python-multipart==0.0.32
+starlette==1.7.0
+typing-inspection==0.4.4
+typing_extensions==4.16.0
+uvicorn==0.54.0

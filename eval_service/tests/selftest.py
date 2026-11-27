@@ -7,11 +7,14 @@
 
 覆盖内容：
     1. user_score 归一化
-    2. CSI 计算公式（有 US / 无 US）
+    2. CSI 计算公式（主观 3 项 + 客观 3 项，两维度各 50%）
     3. verdict 阈值与两条红线
     4. badcase 判定与严重度分级
     5. 对话内回执 [[EVAL_RECEIPT]] 解析（键值对 / JSON / 文本回退三格式）
     6. mock 全链路（collect -> judge -> report -> badcase）产物是否生成
+    10. 覆盖探针集（每份资料 ≥8 条、安全/版本类必抽）
+    11. 低分归因四类口径 + 单缺陷回归与闭环率
+    12. 引用资料反馈三问与分歧复核队列
 """
 
 from __future__ import annotations
@@ -20,11 +23,19 @@ import shutil
 import sys
 import tempfile
 from pathlib import Path
+from typing import Any, Dict
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import metrics  # noqa: E402
 from badcase import mine_badcases  # noqa: E402
+from closure import (  # noqa: E402
+    LOW_SCORE_CAUSES,
+    classify_low_score,
+    closure_rate,
+    summarize_low_scores,
+    verify_defect,
+)
 from collector import (  # noqa: E402
     is_receipt_only,
     parse_eval_receipt,
@@ -35,10 +46,19 @@ from collector import (  # noqa: E402
 from config import load_config  # noqa: E402
 from dify_client import DifyClient  # noqa: E402
 from collector import Collector  # noqa: E402
+from feedback import (  # noqa: E402
+    QUESTION_KEYS,
+    build_divergence_queue,
+    normalize_tri_state,
+)
 from grounding import check_grounding  # noqa: E402
 from judge import Judge, mock_score_row  # noqa: E402
+from probe import build_probe_set, check_coverage  # noqa: E402
 from report import ReportBuilder  # noqa: E402
 from store import Store  # noqa: E402
+
+#: 示例语料目录（探针集自检用）
+SAMPLES_DIR = Path(__file__).resolve().parent.parent.parent / "samples"
 
 PASSED = 0
 FAILED = 0
@@ -71,13 +91,23 @@ def test_user_score() -> None:
 
 
 def test_csi() -> None:
-    """CSI 公式。"""
+    """CSI 公式（docs/01 V2.2：主观 3 项 + 客观 3 项，两维度各 50%、维度内等权）。"""
     section("2. CSI 计算公式")
-    # 有 US：0.30*5 + 0.25*4 + 0.20*4 + 0.15*4 + 0.10*4 = 1.5+1+0.8+0.6+0.4 = 4.30
-    check("有 US 的 CSI", metrics.csi_from_scores(4, 4, 4, 4, 5), 4.30)
-    # 无 US：(0.25*4 + 0.20*3 + 0.15*5 + 0.10*4)/0.70 = (1+0.6+0.75+0.4)/0.7 = 3.9285.. -> 3.93
-    check("无 US 的 CSI（权重归一化）", metrics.csi_from_scores(4, 3, 5, 4, None), 3.93)
-    check("维度缺失返回 None", metrics.csi_from_scores(None, 3, 5, 4, 5), None)
+    # 有主观分：SSI=mean(5,·,·)=5，OSI=mean(4,4,4)=4 → 0.5*5 + 0.5*4 = 4.50
+    check("有主观分的 CSI", metrics.csi_from_scores(4, 4, 4, user_score=5), 4.50)
+    # 主观三项齐全：SSI=mean(4,5,3)=4.0，OSI=mean(4,4,4)=4.0 → 4.00
+    check("主观三项齐全的 CSI", metrics.csi_from_scores(4, 4, 4, 4, 5, 3), 4.00)
+    # 无主观分：CSI = OSI = mean(4,3,5) = 4.00
+    check("无主观分的 CSI（= 客观指数）", metrics.csi_from_scores(4, 3, 5, None), 4.00)
+    check("客观项缺失返回 None", metrics.csi_from_scores(None, 3, 5, 5), None)
+    check("主观缺项不补默认值（只填满意度）", metrics.csi_from_scores(4, 4, 4, 2), 3.00)
+    check("SSI 单算", metrics.ssi_from_scores(4, 5, None), 4.50)
+    check("SSI 全缺为 None", metrics.ssi_from_scores(None, None, None), None)
+    check("OSI 单算", metrics.osi_from_scores(4, 3, 5), 4.00)
+    check("csi_mode（有一项主观分）", metrics.csi_mode_of(4, None, None), "with_us")
+    check("csi_mode（主观全缺）", metrics.csi_mode_of(None, None, None), "without_us")
+    # 诊断型指标不进权重：clarity 仅作兼容参数，不影响客观指数
+    check("clarity 参数仅兼容、不影响结果", metrics.llm_quality_score(4, 4, 4, clarity=1), 4.00)
 
 
 def test_verdict() -> None:
@@ -132,14 +162,22 @@ def test_badcase() -> None:
     check("derive 透传安全红线", metrics.derive(5, 5, 5, 5, False, "", safety_compliance=2)["verdict"], "不合格")
     check("derive 透传版本降级", metrics.derive(5, 5, 5, 5, False, "", version_currency=1)["verdict"], "待改进")
     check(
-        "旧签名调用结果不变（向后兼容）：like -> US=5，CSI=0.30*5+2.8=4.3",
+        "derive 新口径：只填满意度 → SSI=5，OSI=4，CSI=0.5*5+0.5*4=4.5",
         metrics.derive(4, 4, 4, 4, False, "like"),
-        {"user_score": 5, "csi": 4.3, "verdict": "优秀", "badcase": False},
+        {"user_score": 5, "usefulness": None, "experience": None, "ssi": 5.0, "osi": 4.0,
+         "csi": 4.5, "csi_mode": "with_us", "verdict": "优秀", "badcase": False},
     )
     check(
-        "旧签名调用结果不变（向后兼容）：无用户评分",
+        "derive 新口径：主观全缺 → CSI = OSI = 4.0",
         metrics.derive(4, 4, 4, 4, False, ""),
-        {"user_score": None, "csi": 4.0, "verdict": "良好", "badcase": False},
+        {"user_score": None, "usefulness": None, "experience": None, "ssi": None, "osi": 4.0,
+         "csi": 4.0, "csi_mode": "without_us", "verdict": "良好", "badcase": False},
+    )
+    check(
+        "derive 新口径：主观三项齐全（receipt 有用性/体验感入参）",
+        metrics.derive(4, 4, 4, 4, False, "4", usefulness="5", experience="3"),
+        {"user_score": 4, "usefulness": 5, "experience": 3, "ssi": 4.0, "osi": 4.0,
+         "csi": 4.0, "csi_mode": "with_us", "verdict": "良好", "badcase": False},
     )
 
 
@@ -432,6 +470,111 @@ def test_grounding() -> None:
     check("未支撑条款号被识别", r6["ungrounded"][0]["kind"], "clause")
 
 
+def test_probe_set() -> None:
+    """覆盖探针集：每份资料 ≥8 条母题、安全/版本类必抽（docs/10 §6.1、docs/19 §4 四期③）。"""
+    section("10. 覆盖探针集（probe）")
+    probes = build_probe_set(SAMPLES_DIR)
+    check("探针集非空", len(probes) > 0, True)
+    coverage = check_coverage(probes)
+    check("每份资料母题数均 ≥8", coverage["ok"], True)
+    check("覆盖到的资料份数", len(coverage["docs"]) >= 5, True)
+
+    # 安全类与版本类条款必须全部出题（必抽），且该资料的必抽类别确实存在
+    for doc_no, item in sorted(coverage["docs"].items()):
+        mandatory_probes = [p for p in probes
+                            if p.doc_no == doc_no and p.mandatory and not p.variant_of]
+        safety_masters = [p for p in mandatory_probes if p.category == "safety"]
+        version_masters = [p for p in mandatory_probes if p.category == "version"]
+        expected = item["safety"] + item["version_probes"]
+        check(f"{doc_no} 安全/版本类必抽母题齐全", len(safety_masters) + len(version_masters),
+              (expected + 1) // 2 if expected else 0)
+    check("变体问法与母题成对", sum(1 for p in probes if p.variant_of) > 0, True)
+
+
+def test_low_score_and_closure() -> None:
+    """低分归因四类口径 + 单缺陷回归与闭环率（docs/19 §4 四期④⑤）。"""
+    section("11. 低分归因分类与单缺陷回归（closure）")
+    # 四类口径映射（确定性，不看分数）
+    cases = [
+        ({"defect_type": "D1_MISSING", "blame": "corpus"}, "资料缺失"),
+        ({"defect_type": "D2_WRONG", "blame": "doc"}, "内容错误"),
+        ({"defect_type": "D6_SAFETY", "blame": "doc"}, "内容错误"),
+        ({"defect_type": "D4_OBSOLETE", "blame": "doc"}, "版本过期"),
+        ({"defect_type": "S_MISS", "blame": "system"}, "检索召回失效"),
+        ({"defect_type": "S_PROMPT", "blame": "system"}, "其他系统侧"),
+    ]
+    for attributed, expected in cases:
+        check(f"归因分类 {attributed['defect_type']} → {expected}",
+              classify_low_score(attributed, {}), expected)
+    check("分类四类口径常量", list(LOW_SCORE_CAUSES),
+          ["资料缺失", "内容错误", "版本过期", "检索召回失效"])
+
+    summary = summarize_low_scores(
+        [{"message_id": "m1", "csi": 2.0, "verdict": "不合格"},
+         {"message_id": "m2", "csi": 2.5, "verdict": "不合格"}],
+        [{"defect_type": "D4_OBSOLETE", "defect_label": "引用作废版本"},
+         {"defect_type": "S_MISS", "defect_label": "检索未命中"}],
+    )
+    check("低分统计总数", summary["total"], 2)
+    check("版本过期计数", summary["counts"]["版本过期"], 1)
+    check("检索召回失效计数", summary["counts"]["检索召回失效"], 1)
+
+    # 单缺陷回归：探针重跑通过 → 已验证关闭 → 闭环率 > 0
+    probes = [{"probe_id": "pb-1", "doc_no": "HYS-ZL-005", "clause_no": "1.1.1",
+               "category": "version", "mandatory": True, "question": "现行版本是哪一版？"}]
+    defect = {"defect_id": "d1", "doc_no": "HYS-ZL-005", "clause_no": "", "defect_type": "D4_OBSOLETE"}
+
+    def score(question: str, variant: str) -> Dict[str, Any]:
+        if variant == "baseline":
+            return {"csi": 2.5, "badcase": True, "verdict": "不合格"}
+        return {"csi": 5.0, "badcase": False, "verdict": "优秀"}
+
+    result = verify_defect(defect, probes, score, limit=1)
+    check("整改前 CSI", result.csi_before, 2.5)
+    check("整改后 CSI", result.csi_after, 5.0)
+    check("探针通过 → 已验证关闭", result.passed, True)
+
+    rate = closure_rate([{**defect, "status": "closed"}, {"defect_id": "d2", "status": "open"}])
+    check("闭环率（1/2）", rate["rate"], 0.5)
+    check("已驳回不进分母", closure_rate([{"defect_id": "d3", "status": "rejected"}])["total"], 0)
+
+
+def test_doc_feedback() -> None:
+    """引用资料反馈三问与分歧复核队列（docs/19 §4 四期①②）。"""
+    section("12. 引用资料反馈三问与分歧复核队列（feedback）")
+    check("三问键名", list(QUESTION_KEYS), ["clause_missing", "version_conflict", "safety_compliance"])
+    check("未填归一化为 None（不得当「否」）", normalize_tri_state(""), None)
+    check("空值不是 False", normalize_tri_state(None) is False, False)
+    check("'是' → True", normalize_tri_state("是"), True)
+    check("'否' → False", normalize_tri_state("否"), False)
+
+    feedbacks = [
+        {"message_id": "m1", "question": "版本问题", "version_conflict": True,
+         "clause_missing": None, "safety_compliance": None, "detail": ""},
+        {"message_id": "m2", "question": "缺条款", "clause_missing": True,
+         "version_conflict": None, "safety_compliance": None, "detail": ""},
+        {"message_id": "m3", "question": "安全", "safety_compliance": True,
+         "clause_missing": None, "version_conflict": None, "detail": ""},
+    ]
+    evaluations = {
+        # m1：系统也认为版本有问题 → 一致，无分歧
+        "m1": {"message_id": "m1", "version_currency": 1, "knowledge_completeness": 5,
+               "safety_compliance": 0, "error_cause": "版本失效"},
+        # m2：系统判 KC=5 没问题 → 用户报缺陷 = 漏判
+        "m2": {"message_id": "m2", "version_currency": 0, "knowledge_completeness": 5,
+               "safety_compliance": 0, "error_cause": "无"},
+        # m3：系统判安全合规（SC=5）→ 用户报缺陷 = 漏判（P0）
+        "m3": {"message_id": "m3", "version_currency": 0, "knowledge_completeness": 4,
+               "safety_compliance": 5, "error_cause": "无"},
+    }
+    queue = build_divergence_queue(feedbacks, evaluations)
+    check("一致的三问不进队列（m1 版本一致）", all(i["message_id"] != "m1" for i in queue["items"]), True)
+    check("漏判条数", queue["counts"]["漏判（用户报缺陷而系统判合格）"], 2)
+    check("安全类分歧优先级 P0",
+          [i["priority"] for i in queue["items"] if i["message_id"] == "m3"], ["P0"])
+    check("分歧不改写分数（只给线索）", "csi" in queue["items"][0], True)
+
+
 def main() -> int:
     """运行全部自检。"""
     print("Dify 评测服务自检开始")
@@ -444,6 +587,9 @@ def main() -> int:
     test_mock_rules()
     test_pipeline()
     test_grounding()
+    test_probe_set()
+    test_low_score_and_closure()
+    test_doc_feedback()
     print(f"\n自检结束：通过 {PASSED} 项，失败 {FAILED} 项")
     return 0 if FAILED == 0 else 1
 

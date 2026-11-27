@@ -12,11 +12,14 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-from . import kernels
+from . import kernels, params, secret
 from .embedder import ModelGateway
 from .store import Store, new_id, now
 
 ProgressFn = Optional[Callable[[float, str], None]]
+
+#: 条款级切分方式（与知识内核 worker 的 CLAUSE_METHOD 同名，docs/19 三期）
+CLAUSE_METHOD = "clause"
 
 # ---------------------------------------------------------------- 语料清洗
 # 语料里的表格是 HTML 写法（<table><thead><tr><th>…），直接交给分词器会把
@@ -83,12 +86,25 @@ def ingest_document(store: Store, gateway: ModelGateway, document_id: str,
     started = time.perf_counter()
     report(0.02, "已进入解析队列")
     try:
+        method = dataset.get("chunk_method") or "naive"
+        parser_config = dict(dataset.get("parser_config") or {})
+        # 切片长度来自参数中心（ADR-D80）。只作用于通用解析：条款切片按条款边界走，
+        # 不受 chunk_token_num 影响（这一点在参数中心界面上写明，不让人误以为改了这里条款也变）。
+        if method != CLAUSE_METHOD:
+            try:
+                parser_config.setdefault("chunk_token_num",
+                                         int(params.value(store, "chunk.token_num", 512)))
+            except Exception:  # noqa: BLE001 —— 参数读不出来时用内核默认值，不让解析挂掉
+                pass
+        # 条款级切片（docs/19 三期）：解析期就按业务条款编号切，clause_no 当场落地。
+        # 其它 chunk_method 走原来的通用解析，行为逐字不变。
+        op = "clause_chunk" if method == CLAUSE_METHOD else "chunk"
         result = kernels.knowledge(
-            "chunk", timeout=3600.0,
+            op, timeout=3600.0,
             path=document.get("stored_path") or None,
             name=document["name"],
-            chunk_method=dataset.get("chunk_method") or "naive",
-            parser_config=dataset.get("parser_config") or {},
+            chunk_method=method,
+            parser_config=parser_config,
         )
         if not result.get("ok"):
             raise RuntimeError(result.get("error") or "解析失败")
@@ -96,12 +112,17 @@ def ingest_document(store: Store, gateway: ModelGateway, document_id: str,
         chunks: List[Dict[str, Any]] = data.get("chunks") or []
         if not chunks:
             raise RuntimeError("解析结果为空（0 个切片）")
-        report(0.45, f"解析完成：{len(chunks)} 个切片，开始向量化")
+        stats = data.get("stats") or {}
+        note = ""
+        if method == CLAUSE_METHOD and stats:
+            note = f"（条款 {stats.get('clauses', '?')} 条 / 带条款号 {stats.get('chunks_with_clause_no', '?')} 片）"
+        report(0.45, f"解析完成：{len(chunks)} 个切片{note}，开始向量化")
 
         texts = [clean_chunk_text(item.get("content") or "") for item in chunks]
         tokens = kernels.tokenize_batch(texts)
         vectors = gateway.embed(texts, batch_size=embed_batch)
-        report(0.9, f"向量化完成：{len(vectors)} 条")
+        secret_level = _apply_secret_level(store, document_id, texts)
+        report(0.9, f"向量化完成：{len(vectors)} 条（密级：{secret_level}）")
 
         payload = []
         for index, item in enumerate(chunks):
@@ -111,20 +132,50 @@ def ingest_document(store: Store, gateway: ModelGateway, document_id: str,
                 "tokens": tokens[index] if index < len(tokens) else "",
                 "keywords": _keywords(item, tokens[index] if index < len(tokens) else ""),
                 "embedding": vectors[index] if index < len(vectors) else None,
+                "clause_no": item.get("clause_no") or "",
+                "title_path": item.get("title_path") or "",
+                "doc_no": item.get("doc_no") or "",
+                "version": item.get("version") or "",
+                "part_index": item.get("part_index") or 1,
+                "part_total": item.get("part_total") or 1,
+                "slice_meta": {
+                    "clause_level": item.get("clause_level") or 0,
+                    "clause_partial": bool(item.get("clause_partial")),
+                    "chunk_method": data.get("chunk_method") or method,
+                },
             })
         store.replace_chunks(document["dataset_id"], document_id, payload)
         elapsed = int((time.perf_counter() - started) * 1000)
         store.update_document(document_id, {
             "status": "DONE", "progress": 1.0,
-            "message": f"完成：{len(payload)} 切片 / 用时 {elapsed / 1000:.1f}s",
+            "message": f"完成：{len(payload)} 切片 / 用时 {elapsed / 1000:.1f}s{note}（密级：{secret_level}）",
         })
         return {"document_id": document_id, "status": "DONE", "chunk_count": len(payload),
-                "elapsed_ms": elapsed, "parser": data.get("parser_module")}
+                "elapsed_ms": elapsed, "parser": data.get("parser_module"),
+                "stats": stats, "hints": (data.get("hints") or [])[:5]}
     except Exception as exc:  # noqa: BLE001
         store.update_document(document_id, {
             "status": "FAIL", "progress": 0.0, "message": f"{type(exc).__name__}: {exc}"[:400],
         })
         return {"document_id": document_id, "status": "FAIL", "error": f"{type(exc).__name__}: {exc}"[:400]}
+
+
+def _apply_secret_level(store: Store, document_id: str, texts: List[str]) -> str:
+    """入库定级（docs/16 ADR-D71）：人工指定 > 文档头 > 默认「内部」。
+
+    * ``secret_source=manual``：上传后由管理员在文档详情里改过密级，解析不得覆盖；
+    * 其余情况从正文前三片的前 3000 字抓「密级：X」，抓不到按「内部」并标 ``default``，
+      便于治理台把"未定级"的资料筛出来补标。
+    """
+    current = store.get_document(document_id) or {}
+    meta = dict(current.get("meta_fields") or {})
+    if str(meta.get("secret_source") or "") == "manual" and meta.get("secret_level"):
+        return secret.doc_level(meta.get("secret_level"))
+    detected = secret.detect_from_text("\n".join(texts[:3])[:3000])
+    meta["secret_level"] = detected or secret.DEFAULT_DOC_LEVEL
+    meta["secret_source"] = "document" if detected else "default"
+    store.update_document(document_id, {"meta_fields": meta})
+    return meta["secret_level"]
 
 
 def _keywords(item: Dict[str, Any], tokens: str, limit: int = 8) -> List[str]:
@@ -147,13 +198,21 @@ def _keywords(item: Dict[str, Any], tokens: str, limit: int = 8) -> List[str]:
 
 
 def save_upload(destination: Path, name: str, content: bytes) -> Path:
-    """把上传的原件落盘（产品自持存储，默认 platform/data/files/<dataset>/）。"""
+    """把上传的原件落盘（产品自持存储，默认 platform/data/files/<dataset>/）。
+
+    第二道目录内断言（第一道是 `intake.sanitize_name` 的 basename 清洗）：清洗逻辑将来
+    无论怎么改，都不该出现"文件写到数据目录之外"这件事。
+    """
     destination.mkdir(parents=True, exist_ok=True)
+    base = destination.resolve()
     target = destination / name
     stem, suffix = target.stem, target.suffix
     counter = 1
     while target.exists():
         target = destination / f"{stem}_{counter}{suffix}"
         counter += 1
+    resolved = target.resolve()
+    if base != resolved.parent:
+        raise ValueError(f"非法文件名（会写到数据目录之外）：{name}")
     target.write_bytes(content)
     return target

@@ -1,0 +1,180 @@
+{
+  "_readme": [
+    "业务库查询 · Schema 语义层（自然语言 → 结构化查询的“词典 + 白名单 + 样例”）。",
+    "依据：docs/19 §4 五期；技术方案 docs/06 §4.3；设计报告 docs/11 §3.7。作用有三个，缺一不可：",
+    "  1. 生成阶段只把**命中的目标表**的精简结构推给模型（不是完整建表语句），降低上下文与误判；",
+    "  2. 执行前校验的**表白名单 / 字段白名单**就从这里取（白名单不另在代码里写一份）；",
+    "  3. samples 既是喂给模型的少样本示例，也是自检夹具（每条都必须通过四道校验并跑出结果）。",
+    "为什么是 JSON 不是 YAML：产品侧 BFF venv 里没有 PyYAML（依赖清单 deploy/requirements/product.txt 是有意冻结的），",
+    "而这份文件是**运行时**要读的；为它新增一个带 C 扩展的依赖，会连带动 ARM64 离线 wheel 清单。",
+    "所以用标准库就能读的 JSON，把维护说明写成 _note / _readme 字段（见 docs/16 D67）。",
+    "维护纪律：业务库结构变化时先改本文件，再跑 `python tools/test_bizquery.py`。本文件只描述“能查什么”，不含写权限、不含账号口令。"
+  ],
+  "version": "1.0",
+  "datasource": {
+    "name": "装备履历业务库",
+    "_note": "业务库由甲方提供，系统只读访问。连接串与只读账号在 platform/config/equipment.env 的 BIZ_DB_DSN / BIZ_DB_READONLY_USER（不写在这里，避免口令进交付树）。演示库由 tools/make_demo_business_db.py 生成。"
+  },
+  "_whitelist_note": "可查询表的显式白名单：本清单之外的任何表（含系统表）一律拒绝，不因“表存在”而放行。",
+  "whitelist": ["equipment", "service_history", "maintenance"],
+  "_system_tables_note": "系统/元数据表：不管在不在白名单里，出现即拒绝（防“用元数据绕出真实结构”）。",
+  "system_tables": [
+    "sqlite_master", "sqlite_schema", "sqlite_temp_master",
+    "information_schema", "pg_catalog", "pg_tables",
+    "mysql", "performance_schema", "sys"
+  ],
+  "tables": {
+    "equipment": {
+      "label": "装备台账",
+      "semantics": "一台装备一行，记录编号、型号、名称、所属单位、列装日期、状态与累计运行小时。",
+      "synonyms": ["设备", "装备", "台账", "装备台账", "装备清单", "装备信息"],
+      "columns": {
+        "equipment_no": {
+          "type": "TEXT", "label": "装备编号",
+          "semantics": "装备唯一编号，形如 EQ-1001",
+          "synonyms": ["编号", "装备号", "装备编号", "设备号"],
+          "primary_key": true
+        },
+        "model": {
+          "type": "TEXT", "label": "型号",
+          "semantics": "装备型号代号，如 HYS-1、HYS-2",
+          "synonyms": ["型号", "机型", "装备型号"]
+        },
+        "name": {
+          "type": "TEXT", "label": "装备名称",
+          "semantics": "装备中文名称",
+          "synonyms": ["名称", "装备名称", "设备名称"]
+        },
+        "unit": {
+          "type": "TEXT", "label": "所属单位",
+          "semantics": "装备配属单位，如 某部一营",
+          "synonyms": ["单位", "所属单位", "配属单位", "部别"]
+        },
+        "commission_date": {
+          "type": "TEXT", "label": "列装日期",
+          "semantics": "装备列装日期，格式 YYYY-MM-DD",
+          "synonyms": ["列装日期", "服役日期", "装备日期"]
+        },
+        "status": {
+          "type": "TEXT", "label": "状态",
+          "semantics": "装备当前状态",
+          "synonyms": ["状态", "装备状态", "使用状态"],
+          "enum": ["在用", "待修"]
+        },
+        "runtime_hours": {
+          "type": "REAL", "label": "累计运行小时",
+          "semantics": "装备累计运行小时数，单位小时",
+          "synonyms": ["运行小时", "运转时间", "累计运行", "运行时长"]
+        }
+      }
+    },
+    "service_history": {
+      "label": "装备履历",
+      "semantics": "一台装备一条事件记录，事件类型含 列装 / 换件 / 检修 / 故障，含处置描述与操作人。",
+      "synonyms": ["履历", "装备履历", "维修记录", "故障记录", "事件记录", "使用记录"],
+      "columns": {
+        "id": {
+          "type": "INTEGER", "label": "记录序号",
+          "semantics": "自增序号",
+          "synonyms": ["序号", "记录号"]
+        },
+        "equipment_no": {
+          "type": "TEXT", "label": "装备编号",
+          "semantics": "关联装备台账的装备编号",
+          "synonyms": ["编号", "装备号", "装备编号", "设备号"]
+        },
+        "event_date": {
+          "type": "TEXT", "label": "事件日期",
+          "semantics": "事件发生日期，格式 YYYY-MM-DD",
+          "synonyms": ["日期", "事件日期", "发生时间"]
+        },
+        "event_type": {
+          "type": "TEXT", "label": "事件类型",
+          "semantics": "事件类型",
+          "synonyms": ["类型", "事件类型", "履历类型"],
+          "enum": ["列装", "换件", "检修", "故障"]
+        },
+        "description": {
+          "type": "TEXT", "label": "事件描述",
+          "semantics": "事件经过与处置说明",
+          "synonyms": ["描述", "事件描述", "处置情况", "经过"]
+        },
+        "operator": {
+          "type": "TEXT", "label": "操作人",
+          "semantics": "执行该次操作/维修的人员姓名",
+          "synonyms": ["操作人", "经手人", "维修人", "责任人"],
+          "sensitive": true
+        },
+        "doc_ref": {
+          "type": "TEXT", "label": "依据资料编号",
+          "semantics": "该次作业依据的技术资料编号，如 HYS-GZ-004",
+          "synonyms": ["资料编号", "依据资料", "文档编号"]
+        }
+      }
+    },
+    "maintenance": {
+      "label": "检修记录",
+      "semantics": "一次保养/检修一条记录，含检修项目、结果、下次到期日期与检修人。",
+      "synonyms": ["检修", "检修记录", "保养", "保养记录", "维护记录", "定检"],
+      "columns": {
+        "id": {
+          "type": "INTEGER", "label": "记录序号",
+          "semantics": "自增序号",
+          "synonyms": ["序号", "记录号"]
+        },
+        "equipment_no": {
+          "type": "TEXT", "label": "装备编号",
+          "semantics": "关联装备台账的装备编号",
+          "synonyms": ["编号", "装备号", "装备编号", "设备号"]
+        },
+        "maint_date": {
+          "type": "TEXT", "label": "检修日期",
+          "semantics": "本次检修完成日期，格式 YYYY-MM-DD",
+          "synonyms": ["检修日期", "保养日期", "维护日期"]
+        },
+        "item": {
+          "type": "TEXT", "label": "检修项目",
+          "semantics": "本次检修项目名称，如 年度检修 / 半年检",
+          "synonyms": ["项目", "检修项目", "保养项目"]
+        },
+        "result": {
+          "type": "TEXT", "label": "检修结果",
+          "semantics": "本次检修结论",
+          "synonyms": ["结果", "检修结果", "结论"]
+        },
+        "next_due_date": {
+          "type": "TEXT", "label": "下次到期日期",
+          "semantics": "下次保养/检修到期日期，格式 YYYY-MM-DD",
+          "synonyms": ["下次到期", "到期日期", "下次保养日期", "下次检修"]
+        },
+        "maintainer": {
+          "type": "TEXT", "label": "检修人",
+          "semantics": "执行本次检修的人员姓名",
+          "synonyms": ["检修人", "保养人", "维修人员"],
+          "sensitive": true
+        }
+      }
+    }
+  },
+  "_roles_note": "角色 → 可查表白名单。业务用户看不到装备履历（含人员与故障细节），这正是“跨表越界查询必须被拒绝”要守住的那条线。角色未登记时按最小权限处理：可查表为空。",
+  "roles": {
+    "admin": { "label": "系统管理员", "tables": ["equipment", "service_history", "maintenance"] },
+    "auditor": { "label": "质量审核员", "tables": ["equipment", "service_history", "maintenance"] },
+    "user": { "label": "业务用户", "tables": ["equipment", "maintenance"] }
+  },
+  "_mask_note": "脱敏：命中 sensitive 列时在服务层替换为「首字符 + 掩码」，原文不返回，只把脱敏列名记进返回与审计。",
+  "mask": { "keep_prefix": 1, "mask_text": "**" },
+  "_samples_note": "典型问题样例：既是少样本示例，也是自检夹具。新增样例必须能被四道校验放行并跑出结果（tools/test_bizquery.py 会逐条验）。",
+  "samples": [
+    { "question": "一共有多少台设备？", "sql": "SELECT COUNT(*) AS cnt FROM equipment" },
+    { "question": "现在有多少台在用的设备？", "sql": "SELECT COUNT(*) AS cnt FROM equipment WHERE status = '在用'" },
+    { "question": "按单位统计在用设备的数量", "sql": "SELECT unit, COUNT(*) AS cnt FROM equipment WHERE status = '在用' GROUP BY unit" },
+    { "question": "列出所有待修的装备编号和型号", "sql": "SELECT equipment_no, model, name FROM equipment WHERE status = '待修'" },
+    { "question": "EQ-1001 的检修记录有哪些？", "sql": "SELECT maint_date, item, result, next_due_date FROM maintenance WHERE equipment_no = 'EQ-1001' ORDER BY maint_date" },
+    { "question": "未来三个月内到期的保养有哪些？", "sql": "SELECT equipment_no, item, next_due_date FROM maintenance WHERE next_due_date <= date('now','+3 months') ORDER BY next_due_date" },
+    { "question": "每台装备最近一次检修是什么时候？", "sql": "SELECT equipment_no, MAX(maint_date) AS last_maint FROM maintenance GROUP BY equipment_no" },
+    { "question": "累计运行小时最多的三台设备", "sql": "SELECT equipment_no, name, runtime_hours FROM equipment ORDER BY runtime_hours DESC LIMIT 3" },
+    { "question": "有故障履历的装备有哪些？", "sql": "SELECT DISTINCT equipment_no FROM service_history WHERE event_type = '故障'" },
+    { "question": "HYS-1 型的装备分别配属在哪个单位？", "sql": "SELECT equipment_no, unit FROM equipment WHERE model = 'HYS-1'" }
+  ]
+}

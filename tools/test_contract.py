@@ -159,15 +159,31 @@ def test_workflow_io_contract() -> None:
     check("end 覆盖评测所需字段", sorted(needed - end_outputs), [])
     check("judge 读取的 outputs 键都在 end 中暴露", sorted(read_keys - end_outputs), [])
 
-    print("\n=== 5. 指标权重在 DSL 与 metrics.py 中一致 ===")
-    from metrics import WEIGHTS_WITH_US, WEIGHTS_NO_US  # noqa: PLC0415
+    print("\n=== 5. 指标权重在 DSL 与 metrics.py 中一致（docs/01 V2.2）===")
+    from metrics import (  # noqa: PLC0415
+        OBJECTIVE_DIM_WEIGHT,
+        SUBJECTIVE_DIM_WEIGHT,
+        WEIGHTS_NO_US,
+        WEIGHTS_WITH_US,
+    )
 
     code_src = code_node["code"]
-    for key, weight in {**WEIGHTS_WITH_US}.items():
-        if key == "user_score":
-            continue
-        check(f"DSL 中 {key} 权重 = {weight}", f'"{key}": {weight}' in code_src.replace(".20", ".20"), True)
-    check("无 US 归一化分母 0.70 一致", "0.70" in code_src and abs(sum(WEIGHTS_NO_US.values()) - 0.70) < 1e-9, True)
+    check("主观维度权重 0.50 一致", "SUBJECTIVE_DIM_WEIGHT = 0.50" in code_src
+          and abs(SUBJECTIVE_DIM_WEIGHT - 0.50) < 1e-9, True)
+    check("客观维度权重 0.50 一致", "OBJECTIVE_DIM_WEIGHT = 0.50" in code_src
+          and abs(OBJECTIVE_DIM_WEIGHT - 0.50) < 1e-9, True)
+    check("维度内等权 1/3 一致", "ITEM_WEIGHT_IN_DIM = 1.0 / 3.0" in code_src, True)
+    check("六项合成权重之和为 1.00（主观三项齐全时）",
+          round(sum(WEIGHTS_WITH_US.values()), 6), 1.0)
+    check("客观三项权重各占维度内 1/3（= 1/6）",
+          [round(WEIGHTS_WITH_US[k], 6) for k in ("factual_accuracy", "knowledge_completeness", "relevance")],
+          [round(1 / 6, 6)] * 3)
+    check("主观全缺时 CSI = OSI：客观权重合计 1.00",
+          round(sum(WEIGHTS_NO_US.values()), 6), 1.0)
+    check("旧口径 0.70 归一化已作废（代码中不再出现 NO_US_TOTAL = 0.70）",
+          "NO_US_TOTAL = 0.70" in code_src, False)
+    check("CL 不进 CSI：diagnostic 声明存在",
+          "DIAGNOSTIC_KEYS" in code_src, True)
 
 
 def test_workflow_csi_not_trusted() -> None:

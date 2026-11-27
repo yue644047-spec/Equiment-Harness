@@ -30,7 +30,9 @@ def build_prompt(question: str, hits: List[Dict[str, Any]],
     blocks: List[str] = []
     for index, hit in enumerate(hits, 1):
         metadata = hit.get("metadata") or {}
-        citation = " ".join(
+        # 引用定位串优先用检索层给的（资料编号 版本 §条款号），它带条款级溯源；
+        # 老数据（条款级切片之前入库的）没有，则回落到原来的「文档元数据」口径。
+        citation = str(hit.get("citation") or "").strip() or " ".join(
             part
             for part in [
                 str(metadata.get("doc_no") or ""),
@@ -38,7 +40,10 @@ def build_prompt(question: str, hits: List[Dict[str, Any]],
                 ("§" + str(metadata["clause_no"])) if metadata.get("clause_no") else "",
             ]
             if part
-        ) or hit.get("document_name") or ""
+        ) or str(hit.get("document_name") or "")
+        title_path = str(hit.get("title_path") or "").strip()
+        if title_path:
+            citation = f"{citation}｜{title_path}" if citation else title_path
         # 提示词里用整形后的文本：HTML 表格还原成竖线文本，模型读得准、也省 token；
         # 前端引用面板仍显示原始 HTML（可渲染成真表格），两边口径不冲突。
         body = normalize_for_prompt(str(hit.get("content") or ""))
@@ -58,13 +63,21 @@ def answer(store: Store, gateway: ModelGateway, question: str, dataset_ids: List
            top_k: int = 10, threshold: float = 0.2, vector_weight: float = 0.3,
            use_kg: bool = False, stream: bool = False,
            memories: Optional[List[Dict[str, Any]]] = None,
-           project_names: Optional[List[str]] = None):
-    """内置问答链。stream=True 时返回 (hits, retrieval, generator)。"""
+           project_names: Optional[List[str]] = None,
+           max_secret: Optional[str] = None,
+           user: str = "", conversation_id: str = ""):
+    """内置问答链。stream=True 时返回 (hits, retrieval, generator)。
+
+    `user` / `conversation_id` 透传给记忆召回（ADR-D72 四层分管）：不传就只有
+    `global` 生效——`user` 与 `conversation` 两层靠这两个值确定归属。
+    """
     result = retrieve(store, gateway, question, dataset_ids, top_k=top_k, threshold=threshold,
-                      vector_weight=vector_weight, use_kg=use_kg)
+                      vector_weight=vector_weight, use_kg=use_kg, max_secret=max_secret)
     hits = result.get("chunks") or []
     if memories is None:
-        memories = store.memories_for_chat(project_names or [])
+        memories = store.memories_for_chat(project_names or [], user=user,
+                                           conversation_id=conversation_id,
+                                           dataset_ids=list(dataset_ids))
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": build_prompt(question, hits, memories)},

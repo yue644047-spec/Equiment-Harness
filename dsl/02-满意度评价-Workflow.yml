@@ -254,16 +254,16 @@ workflow:
             import json
             import re
 
-            # 维度与权重定义（与 docs/01-满意度评价指标体系.md 的冻结口径一致）
-            OBJECTIVE_KEYS = ("factual_accuracy", "knowledge_completeness", "relevance", "clarity")
+            # 维度与权重定义（与 docs/01-满意度评价指标体系.md V2.2 的冻结口径一致）
+            # 主观 3 项（US/UF/EX）+ 客观 3 项（FA/KC/RE）；两维度各 50%、维度内等权。
+            # CL 为诊断型指标，采集展示但不进 CSI（docs/01 §8.11）。
+            OBJECTIVE_KEYS = ("factual_accuracy", "knowledge_completeness", "relevance")
             SUBJECTIVE_KEYS = ("user_satisfaction", "user_usefulness", "user_experience")
-            # CSI 权重（有用户评分时）——必须与 eval_service/metrics.py 的 WEIGHTS_WITH_US 逐字一致
-            WEIGHTS_WITH_US = {"user_score": 0.30, "factual_accuracy": 0.25,
-                               "knowledge_completeness": 0.20, "relevance": 0.15, "clarity": 0.10}
-            # 无用户评分时参与归一化的权重（分母 0.70）
-            WEIGHTS_NO_US = {"factual_accuracy": 0.25, "knowledge_completeness": 0.20,
-                             "relevance": 0.15, "clarity": 0.10}
-            NO_US_TOTAL = 0.70
+            DIAGNOSTIC_KEYS = ("clarity", "retrieval_quality")
+            # 维度权重——必须与 eval_service/metrics.py 的 SUBJECTIVE_DIM_WEIGHT / OBJECTIVE_DIM_WEIGHT 一致
+            SUBJECTIVE_DIM_WEIGHT = 0.50
+            OBJECTIVE_DIM_WEIGHT = 0.50
+            ITEM_WEIGHT_IN_DIM = 1.0 / 3.0
             SAFETY_REDLINE = 2
             VERSION_OBSOLETE = 1
             TERMINOLOGY_FLOOR = 2
@@ -351,24 +351,31 @@ workflow:
                 return sum(items) / float(len(items))
 
 
-            def csi_from_scores(fa, kc, re_, cl, us=None):
-                # 与 eval_service/metrics.py 的 csi_from_scores 行为一致（docs/01 冻结权重）
-                dims = [fa, kc, re_, cl]
+            def ssi_from_scores(us, uf, ex):
+                # 主观指数 = 主观维度中「已填」项的均值（缺项不补默认值，docs/01 §8.2）
+                provided = [v for v in (us, uf, ex) if v is not None]
+                if not provided:
+                    return None
+                return round(sum(provided) / float(len(provided)), 2)
+
+
+            def osi_from_scores(fa, kc, re_):
+                # 客观指数 = mean(FA, KC, RE)；三项必须齐全
+                dims = [fa, kc, re_]
                 if any(d is None for d in dims):
                     return None
-                fa, kc, re_, cl = (float(d) for d in dims)
-                if us is not None:
-                    value = (WEIGHTS_WITH_US["user_score"] * float(us)
-                             + WEIGHTS_WITH_US["factual_accuracy"] * fa
-                             + WEIGHTS_WITH_US["knowledge_completeness"] * kc
-                             + WEIGHTS_WITH_US["relevance"] * re_
-                             + WEIGHTS_WITH_US["clarity"] * cl)
-                else:
-                    value = (WEIGHTS_NO_US["factual_accuracy"] * fa
-                             + WEIGHTS_NO_US["knowledge_completeness"] * kc
-                             + WEIGHTS_NO_US["relevance"] * re_
-                             + WEIGHTS_NO_US["clarity"] * cl) / NO_US_TOTAL
-                return round(value, 2)
+                return round(sum(float(d) for d in dims) / 3.0, 2)
+
+
+            def csi_from_scores(fa, kc, re_, us=None, uf=None, ex=None):
+                # 与 eval_service/metrics.py 的 csi_from_scores 行为一致（docs/01 V2.2）
+                osi = osi_from_scores(fa, kc, re_)
+                if osi is None:
+                    return None
+                ssi = ssi_from_scores(us, uf, ex)
+                if ssi is None:
+                    return round(osi, 2)
+                return round(SUBJECTIVE_DIM_WEIGHT * ssi + OBJECTIVE_DIM_WEIGHT * osi, 2)
 
 
             def decide_verdict(csi, fa, safety, version):
@@ -424,23 +431,26 @@ workflow:
                 version = domain_value(data.get("version_currency"), 0, 0, 5)
                 terminology = domain_value(data.get("terminology_norm"), 3, 1, 5)
 
-                # 主观维度：用户三项评分（缺失的不计入），均值即 docs/01 中的用户满意度 US
+                # 主观维度：用户三项评分（缺项不计入、不补默认值），均值即 docs/01 的 SSI 主观指数
                 sub_values = {
                     "user_satisfaction": subjective_score(user_satisfaction),
                     "user_usefulness": subjective_score(user_usefulness),
                     "user_experience": subjective_score(user_experience),
                 }
-                provided = [v for v in sub_values.values() if v is not None]
-                ssi = round(sum(provided) / float(len(provided)), 2) if provided else None
-                us = int(round(ssi)) if ssi is not None else None
+                us = sub_values["user_satisfaction"]
+                uf = sub_values["user_usefulness"]
+                ex = sub_values["user_experience"]
+                ssi = ssi_from_scores(us, uf, ex)
 
-                # 客观指数（不含用户分，即 docs/01 的 0.70 归一化口径）
-                osi = csi_from_scores(fa, kc, rel, clarity, None)
-                # 综合满意度指数：与 metrics.py 同一套权重与红线
-                csi = csi_from_scores(fa, kc, rel, clarity, us)
+                # 客观指数（客观维度 3 项 FA/KC/RE）
+                osi = osi_from_scores(fa, kc, rel)
+                # 综合满意度指数：CSI = 0.50*SSI + 0.50*OSI；主观全缺时 CSI = OSI
+                csi = csi_from_scores(fa, kc, rel, us, uf, ex)
 
                 ssi_out = round(ssi, 2) if ssi is not None else 0.0
                 osi_out = round(osi, 2) if osi is not None else 0.0
+                csi_mode = "with_us" if ssi is not None else "without_us"
+                us_int = int(round(ssi)) if ssi is not None else None
 
                 cause = str(data.get("error_cause") or "无")
                 gap = as_bool(data.get("knowledge_gap"))
@@ -455,13 +465,20 @@ workflow:
                     "csi": csi,
                     "ssi": ssi_out,
                     "osi": osi_out,
+                    "csi_mode": csi_mode,
                     "verdict": verdict,
-                    "user_score": us if us is not None else 0,
+                    "user_score": us_int if us_int is not None else 0,
+                    "usefulness": int(uf) if uf is not None else None,
+                    "experience": int(ex) if ex is not None else None,
                     "subjective": sub_values,
                     "objective": {
                         "factual_accuracy": fa,
                         "knowledge_completeness": kc,
                         "relevance": rel,
+                        "clarity": clarity,
+                        "retrieval_quality": rq,
+                    },
+                    "diagnostic": {
                         "clarity": clarity,
                         "retrieval_quality": rq,
                     },
@@ -494,6 +511,7 @@ workflow:
                     "csi": csi,
                     "ssi": ssi_out,
                     "osi": osi_out,
+                    "csi_mode": csi_mode,
                     "verdict": verdict,
                     "annotation_label": label,
                     "error_cause": cause,
@@ -505,7 +523,7 @@ workflow:
                     "result_json": json.dumps(result, ensure_ascii=False),
                 }
           code_language: python3
-          desc: 解析评委 JSON，按 docs/01 冻结权重计算 SSI/OSI/CSI（0.30 US + 0.25 FA + 0.20 KC + 0.15 RE + 0.10 CL），并给出 verdict、badcase 与红线判定
+          desc: 解析评委 JSON，按 docs/01 V2.2 冻结口径计算 SSI/OSI/CSI（主观 3 项与客观 3 项各占 50%、维度内等权：CSI = 0.50×SSI + 0.50×OSI；主观全缺时 CSI = OSI），并给出 verdict、badcase 与红线判定（CL 为诊断型指标，不进 CSI）
           outputs:
             csi:
               type: number
@@ -513,6 +531,8 @@ workflow:
               type: number
             osi:
               type: number
+            csi_mode:
+              type: string
             verdict:
               type: string
             annotation_label:
